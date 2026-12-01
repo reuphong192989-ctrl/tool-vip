@@ -1,0 +1,436 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { CharacterLibrary } from './characters.ts';
+import { composeBatch, type ComposeRequest } from './compose.ts';
+import { maskCredential } from './keypool.ts';
+import { modelsFor } from './providers/registry.ts';
+import { JobQueue } from './queue.ts';
+import { dirs, extOf, mimeOf, newId, resolveFile, saveSettings } from './store.ts';
+import type { Job, MediaKind, ProviderAdapter, Settings } from './types.ts';
+
+export interface AppDeps {
+  providers: Map<string, ProviderAdapter>;
+  settings: Settings;
+  queue: JobQueue;
+  characters: CharacterLibrary;
+  distDir?: string;
+}
+
+const isLoopback = (addr?: string) => !!addr && (addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1');
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) =>
+  Promise.resolve(fn(req, res)).catch(next);
+
+export function createApp({ providers, settings, queue, characters, distDir }: AppDeps) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '60mb' }));
+
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 500 * 1024 * 1024, files: 500 },
+  });
+
+  const apiKeyOk = (req: Request) => {
+    const given = req.get('x-api-key') ?? req.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+    const a = Buffer.from(given);
+    const b = Buffer.from(settings.apiKey);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
+
+  /**
+   * UI routes: open to this machine only. Writes need a custom header, which a foreign web page cannot
+   * send cross-origin without a CORS preflight we never answer (blocks CSRF / DNS rebinding).
+   * Requests from another machine must carry the API key.
+   */
+  const uiGuard = (req: Request, _res: Response, next: NextFunction) => {
+    if (apiKeyOk(req)) return next();
+    if (!isLoopback(req.socket.remoteAddress)) return next(new HttpError(401, 'Cần API key'));
+    if (!LOCAL_HOST.test(req.get('host') ?? '')) return next(new HttpError(403, 'Host không hợp lệ'));
+    if (req.method !== 'GET' && req.get('x-studio-ui') !== '1') return next(new HttpError(403, 'Thiếu header x-studio-ui'));
+    next();
+  };
+  const keyGuard = (req: Request, _res: Response, next: NextFunction) => (apiKeyOk(req) ? next() : next(new HttpError(401, 'API key không hợp lệ')));
+
+  // ---------- helpers ----------
+
+  const meta = () => ({
+    dataDir: dirs.data,
+    outputDir: settings.outputDir,
+    providers: [...providers.values()].map((p) => ({
+      id: p.id,
+      label: p.label,
+      needsCredential: p.needsCredential,
+      models: modelsFor(p, settings),
+    })),
+  });
+
+  const publicSettings = () => ({
+    outputDir: settings.outputDir,
+    apiKey: settings.apiKey,
+    providers: Object.fromEntries(
+      Object.entries(settings.providers).map(([id, ps]) => [
+        id,
+        { ...ps, credentials: undefined, credentialCount: ps.credentials.length, credentialHints: ps.credentials.map(maskCredential) },
+      ]),
+    ),
+  });
+
+  const fileUrl = (rel: string, base: string) => `${base}/${rel.split('/').map(encodeURIComponent).join('/')}`;
+  const publicJob = (j: Job, base?: string) => ({
+    id: j.id,
+    batchId: j.batchId,
+    index: j.index,
+    status: j.status,
+    provider: j.provider,
+    model: j.model,
+    kind: j.kind,
+    prompt: j.prompt,
+    params: j.params,
+    attempts: j.attempts,
+    progress: j.progress,
+    error: j.error,
+    errorKind: j.errorKind,
+    outputs: j.outputs,
+    ...(base ? { outputUrls: j.outputs.map((o) => fileUrl(o, base)) } : {}),
+    deps: j.deps,
+    createdAt: j.createdAt,
+    startedAt: j.startedAt,
+    finishedAt: j.finishedAt,
+  });
+
+  async function storeUploads(files: { originalname: string; buffer: Buffer; mimetype: string }[]) {
+    return Promise.all(
+      files.map(async (f) => {
+        const hash = crypto.createHash('sha1').update(f.buffer).digest('hex').slice(0, 16);
+        const ext = path.extname(f.originalname).toLowerCase() || extOf(f.mimetype);
+        if (!/^\.(png|jpe?g|webp|gif|mp4|webm|mov)$/.test(ext)) throw new HttpError(400, `Định dạng không hỗ trợ: ${f.originalname}`);
+        const file = path.join(dirs.uploads, `${hash}${ext}`);
+        // Content-addressed: the same picture uploaded twice is stored once.
+        if (!fs.existsSync(file)) await fsp.writeFile(file, f.buffer);
+        return { name: Buffer.from(f.originalname, 'latin1').toString('utf8'), path: `uploads/${hash}${ext}`, size: f.buffer.length };
+      }),
+    );
+  }
+
+  function checkFiles(paths: (string | undefined)[]) {
+    for (const p of paths) {
+      if (!p) continue;
+      let abs: string;
+      try {
+        abs = resolveFile(p, settings.outputDir);
+      } catch {
+        throw new HttpError(400, `Đường dẫn tệp không hợp lệ: ${p}`);
+      }
+      if (!fs.existsSync(abs)) throw new HttpError(400, `Không thấy tệp: ${p}`);
+    }
+  }
+
+  function submit(body: ComposeRequest) {
+    checkFiles([...(body.refs ?? []), ...Object.values(body.rowRefs ?? {}).flat(), ...Object.values(body.firstFrames ?? {})]);
+    if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
+    let composed;
+    try {
+      composed = composeBatch(body, characters);
+    } catch (e) {
+      throw new HttpError(400, (e as Error).message);
+    }
+    try {
+      const jobs = queue.addBatch(composed.jobs);
+      return { batchId: composed.batchId, jobs };
+    } catch (e) {
+      throw new HttpError(400, (e as Error).message);
+    }
+  }
+
+  function submitTool(body: { op: 'concat' | 'lastFrame' | 'slice' | 'frames'; inputs: string[]; everySeconds?: number; label?: string }) {
+    if (!['concat', 'lastFrame', 'slice', 'frames'].includes(body.op)) throw new HttpError(400, 'op không hợp lệ');
+    if (!body.inputs?.length) throw new HttpError(400, 'Chưa chọn tệp');
+    checkFiles(body.inputs);
+    const batchId = `${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${newId(4)}`;
+    const perFile = body.op !== 'concat';
+    const groups = perFile ? body.inputs.map((i) => [i]) : [body.inputs];
+    const jobs = queue.addBatch(
+      groups.map((inputs, index) => ({
+        provider: 'local',
+        model: body.op,
+        kind: 'tool' as MediaKind,
+        tool: { op: body.op, everySeconds: body.everySeconds },
+        prompt: `${body.op}: ${inputs.map((i) => path.basename(i)).join(', ')}`.slice(0, 200),
+        params: {},
+        refs: [],
+        inputs,
+        deps: [],
+        characters: [],
+        batchId,
+        index,
+        label: body.label ?? 'Công cụ video',
+      })),
+    );
+    return { batchId, jobs };
+  }
+
+  // ---------- callbacks (webhook push) ----------
+
+  async function postCallback(url: string, payload: unknown) {
+    const body = JSON.stringify(payload);
+    const sig = crypto.createHmac('sha256', settings.apiKey).update(body).digest('hex');
+    for (let i = 0; i < 3; i++) {
+      try {
+        const r = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Studio-Signature': `sha256=${sig}` },
+          body,
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (r.ok) return;
+      } catch {
+        /* retry */
+      }
+      await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
+    }
+    console.warn(`[callback] không gửi được tới ${url}`);
+  }
+  queue.on('finished', (j: Job) => {
+    if (j.callbackUrl) void postCallback(j.callbackUrl, { event: 'job.finished', job: publicJob(j) });
+  });
+  queue.on('batchFinished', (batchId: string, jobs: Job[]) => {
+    const url = jobs.find((j) => j.callbackUrl)?.callbackUrl;
+    if (url) void postCallback(url, { event: 'batch.finished', batchId, jobs: jobs.map((j) => publicJob(j)) });
+  });
+
+  // ---------- UI API ----------
+
+  const ui = express.Router();
+  ui.use(uiGuard);
+
+  ui.get('/meta', (_req, res) => res.json(meta()));
+  ui.get('/state', (_req, res) => res.json(queue.state()));
+  ui.get('/jobs', (req, res) => res.json(queue.list({ batchId: req.query.batchId as string, status: req.query.status as string })));
+  ui.get('/batches', (_req, res) => res.json(queue.batches()));
+
+  ui.get('/events', (req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    // Coalesce bursts: one message per job per 200 ms.
+    const pending = new Map<string, Job>();
+    let flushTimer: NodeJS.Timeout | null = null;
+    const onJob = (j: Job) => {
+      pending.set(j.id, j);
+      flushTimer ??= setTimeout(() => {
+        flushTimer = null;
+        send('jobs', [...pending.values()]);
+        pending.clear();
+      }, 200);
+    };
+    const onRemoved = (ids: string[]) => send('removed', ids);
+    const onState = () => send('state', queue.state());
+    queue.on('job', onJob);
+    queue.on('removed', onRemoved);
+    queue.on('state', onState);
+    const heartbeat = setInterval(onState, 2000);
+    onState();
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      if (flushTimer) clearTimeout(flushTimer);
+      queue.off('job', onJob);
+      queue.off('removed', onRemoved);
+      queue.off('state', onState);
+    });
+  });
+
+  ui.post('/batches', wrap((req, res) => res.status(201).json(submit(req.body))));
+  ui.post('/tools', wrap((req, res) => res.status(201).json(submitTool(req.body))));
+  ui.post('/queue/:action', (req, res) => {
+    const a = req.params.action;
+    if (a === 'run') queue.run();
+    else if (a === 'pause') queue.pause();
+    else if (a === 'stop') queue.stop();
+    else return res.status(404).json({ error: 'không rõ lệnh' });
+    res.json(queue.state());
+  });
+  ui.post('/jobs/cancel', (req, res) => {
+    queue.cancel(req.body.ids ?? []);
+    res.json({ ok: true });
+  });
+  ui.post('/jobs/retry', (req, res) => {
+    queue.retry(req.body.ids ?? queue.list({ status: 'failed' }).map((j) => j.id));
+    res.json({ ok: true });
+  });
+  ui.post('/jobs/remove', (req, res) => res.json({ removed: queue.remove(req.body.ids) }));
+
+  ui.post('/uploads', upload.array('files'), wrap(async (req, res) => res.status(201).json(await storeUploads((req.files as Express.Multer.File[]) ?? []))));
+
+  ui.get('/characters', (_req, res) => res.json(characters.list()));
+  ui.post(
+    '/characters',
+    wrap((req, res) => {
+      checkFiles(req.body.images ?? []);
+      try {
+        res.status(201).json(characters.upsert(req.body));
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    }),
+  );
+  ui.delete('/characters/:id', (req, res) => {
+    characters.remove(req.params.id);
+    res.json({ ok: true });
+  });
+
+  ui.get('/settings', (_req, res) => res.json(publicSettings()));
+  ui.put(
+    '/settings',
+    wrap(async (req, res) => {
+      const body = req.body as {
+        outputDir?: string;
+        providers?: Record<string, Partial<Settings['providers'][string]> & { credentials?: string[]; addCredentials?: string[] }>;
+      };
+      if (body.outputDir) {
+        const dir = path.resolve(body.outputDir);
+        await fsp.mkdir(dir, { recursive: true });
+        settings.outputDir = dir;
+      }
+      for (const [id, patch] of Object.entries(body.providers ?? {})) {
+        const ps = settings.providers[id];
+        if (!ps) continue;
+        const clean = (v: string[]) => v.map((s) => String(s).trim()).filter(Boolean);
+        if (Array.isArray(patch.credentials)) ps.credentials = clean(patch.credentials);
+        if (Array.isArray(patch.addCredentials)) ps.credentials = [...new Set([...ps.credentials, ...clean(patch.addCredentials)])];
+        for (const k of ['concurrency', 'perCredential', 'startGapMs', 'maxAttempts'] as const) {
+          if (patch[k] !== undefined) ps[k] = Math.max(k === 'startGapMs' ? 0 : 1, Math.min(k === 'startGapMs' ? 600_000 : 64, Number(patch[k]) || 0));
+        }
+        if (patch.enabled !== undefined) ps.enabled = !!patch.enabled;
+        if (Array.isArray(patch.extraModels))
+          ps.extraModels = patch.extraModels
+            .filter((m) => m?.id && ['image', 'video'].includes(m.kind))
+            .map((m) => ({ id: String(m.id).trim(), kind: m.kind }));
+      }
+      await saveSettings(settings);
+      queue.syncSettings();
+      res.json(publicSettings());
+    }),
+  );
+  ui.post(
+    '/settings/rotate-api-key',
+    wrap(async (_req, res) => {
+      settings.apiKey = `vs_${crypto.randomBytes(24).toString('hex')}`;
+      await saveSettings(settings);
+      res.json({ apiKey: settings.apiKey });
+    }),
+  );
+
+
+  // ---------- Webhook / automation API (n8n, Make, Zapier, scripts, AI agents) ----------
+
+  const v1 = express.Router();
+  v1.use(keyGuard);
+  const baseUrl = (req: Request) => `${req.protocol}://${req.get('host')}/api/v1/files`;
+  v1.get('/models', (_req, res) => res.json(meta().providers));
+  v1.post(
+    '/batches',
+    wrap((req, res) => {
+      const r = submit(req.body);
+      res.status(201).json({ batchId: r.batchId, statusUrl: `/api/v1/batches/${r.batchId}`, jobs: r.jobs.map((j) => publicJob(j)) });
+    }),
+  );
+  v1.post('/tools', wrap((req, res) => res.status(201).json(submitTool(req.body))));
+  v1.get('/batches/:id', (req, res) => {
+    const jobs = queue.list({ batchId: req.params.id });
+    if (!jobs.length) return res.status(404).json({ error: 'không thấy lô' });
+    const counts: Record<string, number> = {};
+    for (const j of jobs) counts[j.status] = (counts[j.status] ?? 0) + 1;
+    const finished = jobs.every((j) => ['done', 'failed', 'canceled'].includes(j.status));
+    res.json({ batchId: req.params.id, finished, counts, jobs: jobs.map((j) => publicJob(j, baseUrl(req))) });
+  });
+  v1.get('/jobs/:id', (req, res) => {
+    const j = queue.get(req.params.id);
+    if (!j) return res.status(404).json({ error: 'không thấy job' });
+    res.json(publicJob(j, baseUrl(req)));
+  });
+  v1.post('/jobs/:id/cancel', (req, res) => {
+    queue.cancel([req.params.id]);
+    res.json({ ok: true });
+  });
+  v1.post('/jobs/:id/retry', (req, res) => {
+    queue.retry([req.params.id]);
+    res.json({ ok: true });
+  });
+  v1.post(
+    '/uploads',
+    upload.array('files'),
+    wrap(async (req, res) => {
+      const multipart = (req.files as Express.Multer.File[]) ?? [];
+      // JSON alternative for clients that cannot send multipart: { files: [{ name, data: base64 }] }
+      const json = (Array.isArray(req.body?.files) ? req.body.files : []) as { name: string; data: string }[];
+      const files = [
+        ...multipart,
+        ...json.map((f) => ({ originalname: f.name, buffer: Buffer.from(f.data.replace(/^data:[^,]+,/, ''), 'base64'), mimetype: mimeOf(f.name) })),
+      ];
+      res.status(201).json(await storeUploads(files));
+    }),
+  );
+  v1.get('/characters', (_req, res) => res.json(characters.list()));
+  v1.post(
+    '/characters',
+    wrap((req, res) => {
+      checkFiles(req.body.images ?? []);
+      try {
+        res.status(201).json(characters.upsert(req.body));
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+    }),
+  );
+  v1.post('/queue/:action', (req, res) => {
+    const a = req.params.action;
+    if (a === 'run') queue.run();
+    else if (a === 'pause') queue.pause();
+    else if (a === 'stop') queue.stop();
+    else return res.status(404).json({ error: 'không rõ lệnh' });
+    res.json(queue.state());
+  });
+
+  const sendFile = (req: Request, res: Response) => {
+    const rel = (req.params as { path: string[] }).path.join('/');
+    let abs: string;
+    try {
+      abs = resolveFile(rel, settings.outputDir);
+    } catch {
+      return res.status(400).end();
+    }
+    res.sendFile(abs, { dotfiles: 'deny' }, (err) => {
+      if (err && !res.headersSent) res.status(404).end();
+    });
+  };
+  v1.get('/files/*path', sendFile);
+  app.use('/api/v1', v1);
+  app.use('/api', ui);
+
+  // UI file access (thumbnails, downloads).
+  app.get('/files/*path', uiGuard, sendFile);
+
+  if (distDir && fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('/{*rest}', (_req, res) => res.sendFile(path.join(distDir, 'index.html')));
+  }
+
+  app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
+    const status = err instanceof HttpError ? err.status : err instanceof multer.MulterError ? 400 : (err.status ?? 500);
+    if (status >= 500) console.error(err);
+    res.status(status).json({ error: err.message });
+  });
+
+  return app;
+}

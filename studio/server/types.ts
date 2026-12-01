@@ -1,0 +1,159 @@
+// Shared types for the studio server.
+
+export type MediaKind = 'image' | 'video' | 'tool';
+
+export type JobStatus = 'queued' | 'waiting' | 'running' | 'done' | 'failed' | 'canceled';
+
+/** How a job consumes the output of a job it depends on. */
+export interface JobDep {
+  jobId: string;
+  /** firstFrame: parent's output becomes this job's start frame. ref: added as a reference image. input: tool input (concat). */
+  use: 'firstFrame' | 'lastFrame' | 'ref' | 'input';
+  /** lastFrame: take the final frame of a parent video instead of the file itself. */
+  transform?: 'lastFrame';
+}
+
+export interface GenParams {
+  aspectRatio?: string;
+  count?: number;
+  durationSeconds?: number;
+  resolution?: string;
+  imageSize?: string;
+  seed?: number;
+  negativePrompt?: string;
+  quality?: string;
+  generateAudio?: boolean;
+  /** Free-form provider specific options (plugins can read these). */
+  extra?: Record<string, unknown>;
+}
+
+export interface ToolSpec {
+  op: 'concat' | 'lastFrame' | 'slice' | 'frames';
+  /** slice: segment length in seconds. frames: one frame every N seconds. */
+  everySeconds?: number;
+}
+
+export interface JobInput {
+  provider: string;
+  model: string;
+  kind: MediaKind;
+  prompt: string;
+  params: GenParams;
+  /** Files relative to the data dir (uploads/…, output/…, characters/…). */
+  refs: string[];
+  firstFrame?: string;
+  lastFrame?: string;
+  /** tool jobs: input files */
+  inputs?: string[];
+  tool?: ToolSpec;
+  deps: JobDep[];
+  characters: string[];
+  batchId: string;
+  index: number;
+  label?: string;
+  callbackUrl?: string;
+  priority?: number;
+}
+
+export interface Job extends JobInput {
+  id: string;
+  status: JobStatus;
+  attempts: number;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  /** Not started before this timestamp (retry backoff). */
+  notBefore?: number;
+  error?: string;
+  errorKind?: ProviderErrorKind;
+  outputs: string[];
+  log: string[];
+  progress?: number;
+}
+
+export interface ModelInfo {
+  id: string;
+  label: string;
+  kind: MediaKind;
+  aspectRatios?: string[];
+  maxRefs?: number;
+  durations?: number[];
+  resolutions?: string[];
+  imageSizes?: string[];
+  supportsFirstFrame?: boolean;
+  supportsLastFrame?: boolean;
+}
+
+export interface RefImage {
+  path: string;
+  mimeType: string;
+  data: Buffer;
+}
+
+export interface GenRequest {
+  model: string;
+  kind: MediaKind;
+  prompt: string;
+  params: GenParams;
+  refs: RefImage[];
+  firstFrame?: RefImage;
+  lastFrame?: RefImage;
+  /** tool jobs: absolute paths of input files (not loaded into memory) */
+  inputFiles?: string[];
+  tool?: ToolSpec;
+}
+
+export interface GenOutput {
+  data?: Buffer;
+  /** Adapter already wrote the file here (e.g. streamed download). */
+  filePath?: string;
+  mimeType: string;
+}
+
+export interface GenContext {
+  /** One credential from the provider's key pool. Adapters decide what it means. */
+  credential: string;
+  signal: AbortSignal;
+  /** Scratch directory the adapter may write into. */
+  tmpDir: string;
+  log: (msg: string) => void;
+  progress: (fraction: number) => void;
+}
+
+export interface ProviderAdapter {
+  id: string;
+  label: string;
+  /** false: adapter runs without any credential (local tools, mock). */
+  needsCredential: boolean;
+  models: ModelInfo[];
+  generate(req: GenRequest, ctx: GenContext): Promise<GenOutput[]>;
+}
+
+export type ProviderErrorKind = 'rate_limit' | 'auth' | 'policy' | 'invalid' | 'transient' | 'canceled';
+
+export class ProviderError extends Error {
+  constructor(public kind: ProviderErrorKind, message: string, public retryAfterMs?: number) {
+    super(message);
+    this.name = 'ProviderError';
+  }
+}
+
+export interface ProviderSettings {
+  enabled: boolean;
+  credentials: string[];
+  /** Max jobs running at once for this provider. */
+  concurrency: number;
+  /** Max jobs running at once on one credential. */
+  perCredential: number;
+  /** Minimum gap between two job starts, ms. */
+  startGapMs: number;
+  maxAttempts: number;
+  /** Extra model ids the user typed in (new releases), kind:id. */
+  extraModels: { id: string; kind: MediaKind }[];
+}
+
+export interface Settings {
+  apiKey: string;
+  outputDir: string;
+  providers: Record<string, ProviderSettings>;
+}

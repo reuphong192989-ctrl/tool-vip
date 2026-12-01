@@ -1,0 +1,106 @@
+import { createContext, useContext, useEffect, useState } from 'react';
+import { useMeta, useQueue, type Meta } from './api.ts';
+import { GeneratePage } from './pages/Generate.tsx';
+import { QueuePage } from './pages/Queue.tsx';
+import { CharactersPage } from './pages/Characters.tsx';
+import { ToolsPage } from './pages/Tools.tsx';
+import { SettingsPage } from './pages/Settings.tsx';
+
+type Page = 'generate' | 'queue' | 'characters' | 'tools' | 'settings';
+
+const PAGES: { id: Page; label: string; icon: string }[] = [
+  { id: 'generate', label: 'Tạo hàng loạt', icon: '✦' },
+  { id: 'queue', label: 'Hàng đợi', icon: '☰' },
+  { id: 'characters', label: 'Nhân vật', icon: '◉' },
+  { id: 'tools', label: 'Công cụ video', icon: '✂' },
+  { id: 'settings', label: 'Cài đặt & API', icon: '⚙' },
+];
+
+interface Ctx {
+  meta: Meta | null;
+  refreshMeta: () => void;
+  queue: ReturnType<typeof useQueue>;
+  toast: (msg: string, err?: boolean) => void;
+  go: (p: Page, batchId?: string) => void;
+  focusBatch: string;
+}
+
+const AppCtx = createContext<Ctx>(null as unknown as Ctx);
+export const useApp = () => useContext(AppCtx);
+
+export function App() {
+  const [page, setPage] = useState<Page>(() => (localStorage.getItem('page') as Page) || 'generate');
+  const [focusBatch, setFocusBatch] = useState('');
+  const [toastMsg, setToast] = useState<{ msg: string; err: boolean } | null>(null);
+  const { meta, error, refresh } = useMeta();
+  const queue = useQueue();
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('page', page);
+    } catch {
+      /* private mode */
+    }
+  }, [page]);
+
+  useEffect(() => {
+    if (!toastMsg) return;
+    const t = setTimeout(() => setToast(null), toastMsg.err ? 7000 : 3500);
+    return () => clearTimeout(t);
+  }, [toastMsg]);
+
+  const ctx: Ctx = {
+    meta,
+    refreshMeta: refresh,
+    queue,
+    toast: (msg, err = false) => setToast({ msg, err }),
+    go: (p, batchId) => {
+      setPage(p);
+      if (batchId !== undefined) setFocusBatch(batchId);
+    },
+    focusBatch,
+  };
+
+  const c = queue.state.counts;
+  const active = (c.running ?? 0) + (c.queued ?? 0) + (c.waiting ?? 0);
+
+  return (
+    <AppCtx.Provider value={ctx}>
+      <div className="app">
+        <aside className="sidebar">
+          <div className="brand">
+            <span className="logo">V</span> VIP Studio
+          </div>
+          {PAGES.map((p) => (
+            <button key={p.id} className={`nav ${page === p.id ? 'active' : ''}`} onClick={() => setPage(p.id)}>
+              <span style={{ width: 16, textAlign: 'center' }}>{p.icon}</span>
+              {p.label}
+              {p.id === 'queue' && active > 0 && <span className="chip running" style={{ marginLeft: 'auto' }}>{active}</span>}
+            </button>
+          ))}
+          <div className="foot">
+            <span className={`dot ${queue.connected ? 'on' : ''}`} />
+            {queue.connected ? (queue.state.paused ? 'Đang tạm dừng' : 'Đã kết nối') : 'Mất kết nối server'}
+          </div>
+        </aside>
+        <main>
+          {error && <div className="panel" style={{ color: 'var(--err)', marginBottom: 12 }}>Không tải được cấu hình: {error}</div>}
+          {!meta ? (
+            <div className="empty">Đang tải…</div>
+          ) : page === 'generate' ? (
+            <GeneratePage />
+          ) : page === 'queue' ? (
+            <QueuePage />
+          ) : page === 'characters' ? (
+            <CharactersPage />
+          ) : page === 'tools' ? (
+            <ToolsPage />
+          ) : (
+            <SettingsPage />
+          )}
+        </main>
+      </div>
+      {toastMsg && <div className={`toast ${toastMsg.err ? 'err' : ''}`}>{toastMsg.msg}</div>}
+    </AppCtx.Provider>
+  );
+}

@@ -1,0 +1,60 @@
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { ProviderError, type ProviderAdapter } from '../types.ts';
+import { sleep } from './errors.ts';
+import { run } from './local.ts';
+
+/**
+ * Offline test provider: no key, no cost. Lets you try the queue, chains and webhook end to end.
+ * Prompt markers for testing error handling: "!policy" blocked, "!flaky" fails on the first try, "!ratelimit" 429 on the first try.
+ */
+const calls = new Map<string, number>();
+
+export const mockProvider: ProviderAdapter = {
+  id: 'mock',
+  label: 'Thử nghiệm (offline, không tốn phí)',
+  needsCredential: false,
+  models: [
+    { id: 'mock-image', label: 'Mock ảnh', kind: 'image', aspectRatios: ['1:1', '16:9', '9:16'], maxRefs: 14 },
+    { id: 'mock-video', label: 'Mock video (cần ffmpeg)', kind: 'video', aspectRatios: ['16:9', '9:16'], durations: [2, 4], supportsFirstFrame: true, supportsLastFrame: true, maxRefs: 3 },
+  ],
+  async generate(req, ctx) {
+    const n = (calls.get(req.prompt) ?? 0) + 1;
+    calls.set(req.prompt, n);
+    await sleep(Number(req.params.extra?.delayMs ?? 400), ctx.signal);
+    if (req.prompt.includes('!policy')) throw new ProviderError('policy', 'Mock: prompt bị chặn bởi chính sách');
+    if (req.prompt.includes('!flaky') && n === 1) throw new ProviderError('transient', 'Mock: lỗi mạng tạm thời');
+    if (req.prompt.includes('!ratelimit') && n === 1) throw new ProviderError('rate_limit', 'Mock: 429', 50);
+    const hash = crypto.createHash('sha1').update(req.prompt).digest();
+    if (req.kind === 'video') {
+      const [w, h] = req.params.aspectRatio === '9:16' ? [360, 640] : [640, 360];
+      const out = path.join(ctx.tmpDir, `mock-${Date.now()}-${hash.toString('hex').slice(0, 6)}.mp4`);
+      const dur = req.params.durationSeconds ?? 2;
+      const color = `0x${hash.toString('hex').slice(0, 6)}`;
+      await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=c=${color}:s=${w}x${h}:d=${dur}:r=30`, '-f', 'lavfi', '-i', `sine=frequency=${300 + hash[3]}:duration=${dur}`, '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', out], ctx.signal);
+      return [{ filePath: out, mimeType: 'video/mp4' }];
+    }
+    const count = Math.max(1, req.params.count ?? 1);
+    return Array.from({ length: count }, (_, i) => ({ data: solidPng(64, 64, [hash[0] ^ (i * 40), hash[1], hash[2]]), mimeType: 'image/png' }));
+  },
+};
+
+function solidPng(w: number, h: number, [r, g, b]: number[]) {
+  const row = Buffer.alloc(1 + w * 3);
+  for (let x = 0; x < w; x++) row.set([r & 255, g & 255, b & 255], 1 + x * 3);
+  const raw = Buffer.concat(Array.from({ length: h }, () => row));
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(td) >>> 0);
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
