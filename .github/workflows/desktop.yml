@@ -12,7 +12,7 @@ name: Desktop installers
 on:
   workflow_dispatch:
   push:
-    branches: ['**']
+    branches: ['main', 'claude/**']
     tags: ['desktop-v*']
     paths: ['studio/desktop/**', '.github/workflows/desktop.yml']
 
