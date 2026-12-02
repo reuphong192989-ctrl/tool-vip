@@ -978,3 +978,78 @@ test('story render with voice-over and music: voices start with their scenes, le
     fs.rmSync(music, { force: true });
   }
 });
+
+test('cuts: time parsing and every slice mode', async () => {
+  const c = await import('./cuts.ts');
+  assert.equal(c.parseTime('75'), 75);
+  assert.equal(c.parseTime('1:15.5'), 75.5);
+  assert.equal(c.parseTime('0:01:15,25'), 75.25);
+  assert.equal(c.parseTime('1:2:3:4'), null);
+  assert.equal(c.parseTime('abc'), null);
+  assert.deepEqual(c.sliceRanges({ mode: 'every', everySeconds: 4 }, 10), [[0, 4], [4, 8], [8, 10]]);
+  assert.deepEqual(c.sliceRanges({ mode: 'parts', count: 4 }, 10), [[0, 2.5], [2.5, 5], [5, 7.5], [7.5, 10]]);
+  assert.deepEqual(c.sliceRanges({ mode: 'timestamps', text: '0:07, 3 ; 3 99' }, 10), [[0, 3], [3, 7], [7, 10]]);
+  assert.deepEqual(c.sliceRanges({ mode: 'ranges', text: '0:01-0:03\n5 – 20' }, 10), [[1, 3], [5, 10]]);
+  assert.throws(() => c.sliceRanges({ mode: 'ranges', text: '5-2' }, 10), /không hợp lệ/);
+  assert.throws(() => c.sliceRanges({ mode: 'ranges', text: '12-15' }, 10), /sau khi video kết thúc/);
+  assert.throws(() => c.sliceRanges({ mode: 'timestamps', text: 'x' }, 10), /không hợp lệ/);
+  const r1 = c.sliceRanges({ mode: 'random', count: 6, minSeconds: 1, maxSeconds: 2, seed: 7 }, 30);
+  assert.equal(r1.length, 6);
+  assert.ok(r1.every(([a, b]) => a >= 0 && b <= 30 && b - a >= 0.999 && b - a <= 2.001));
+  assert.deepEqual(c.sliceRanges({ mode: 'random', count: 6, minSeconds: 1, maxSeconds: 2, seed: 7 }, 30), r1, 'same seed, same clips');
+});
+
+test('HTTP: slice by parts and ranges, frames by count and scene, join with trims and crossfade', { skip: !hasFfmpeg && 'ffmpeg missing' }, async () => {
+  const { providers, settings, queue, chars } = await setup();
+  const { probe, run } = await import('./providers/local.ts');
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const h = { 'Content-Type': 'application/json', 'X-API-Key': settings.apiKey };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cuts-'));
+  try {
+    const mk = async (name: string, args: string[]) => {
+      const f = path.join(tmp, name);
+      await run('ffmpeg', ['-y', ...args, f]);
+      return { name, data: fs.readFileSync(f).toString('base64') };
+    };
+    // 6 s: 2 s white, 2 s black, 2 s yellow → two scene changes
+    const files = [
+      await mk('rgb.mp4', ['-f', 'lavfi', '-i', 'color=c=white:s=320x180:d=2:r=25', '-f', 'lavfi', '-i', 'color=c=black:s=320x180:d=2:r=25', '-f', 'lavfi', '-i', 'color=c=yellow:s=320x180:d=2:r=25', '-f', 'lavfi', '-i', 'sine=d=6', '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]', '-map', '[v]', '-map', '3:a', '-shortest', '-pix_fmt', 'yuv420p']),
+      await mk('b.mp4', ['-f', 'lavfi', '-i', 'testsrc=s=320x180:d=4:r=25', '-pix_fmt', 'yuv420p']),
+    ];
+    const up = (await (await fetch(`${base}/uploads`, { method: 'POST', headers: h, body: JSON.stringify({ files }) })).json()) as { path: string }[];
+    const go = async (body: object) => {
+      const r = await fetch(`${base}/tools`, { method: 'POST', headers: h, body: JSON.stringify(body) });
+      assert.equal(r.status, 201, await r.clone().text());
+      const { batchId } = (await r.json()) as { batchId: string };
+      await waitBatch(queue, batchId, 90_000);
+      const jobs = queue.list({ batchId });
+      for (const j of jobs) assert.equal(j.status, 'done', j.error);
+      return jobs.flatMap((j) => j.outputs).map((o) => resolveFile(o, settings.outputDir));
+    };
+    let outs = await go({ op: 'slice', inputs: [up[0].path], slice: { mode: 'parts', count: 3 } });
+    assert.equal(outs.length, 3);
+    for (const o of outs) assert.ok(Math.abs((await probe(o)).duration - 2) < 0.15);
+    outs = await go({ op: 'slice', inputs: [up[0].path], slice: { mode: 'ranges', text: '0:00.5-0:01.5, 4-9' } });
+    assert.deepEqual(await Promise.all(outs.map(async (o) => Math.round((await probe(o)).duration))), [1, 2]);
+    outs = await go({ op: 'frames', inputs: [up[0].path], frames: { mode: 'count', count: 4 } });
+    assert.equal(outs.length, 4);
+    outs = await go({ op: 'frames', inputs: [up[0].path], frames: { mode: 'scene', threshold: 0.3 } });
+    assert.equal(outs.length, 3, 'first frame + 2 scene changes');
+    outs = await go({ op: 'concat', inputs: [up[0].path, up[1].path], join: { trimStart: 0.5, trimEnd: 0.5, transition: 'crossfade', duration: 0.5 } });
+    const j = await probe(outs[0]);
+    // (6 - 1) + (4 - 1) - 0.5 = 7.5 s on the first clip's 16:9 frame (short side 720)
+    assert.ok(Math.abs(j.duration - 7.5) < 0.15, `duration ${j.duration}`);
+    assert.deepEqual([j.width, j.height], [1280, 720]);
+    let r = await fetch(`${base}/tools`, { method: 'POST', headers: h, body: JSON.stringify({ op: 'slice', inputs: [up[0].path], slice: { mode: 'ranges', text: 'abc' } }) });
+    assert.equal(r.status, 400);
+    r = await fetch(`${base}/tools`, { method: 'POST', headers: h, body: JSON.stringify({ op: 'slice', inputs: [up[0].path], slice: { mode: 'weird' } }) });
+    assert.equal(r.status, 400);
+  } finally {
+    server.close();
+    await queue.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

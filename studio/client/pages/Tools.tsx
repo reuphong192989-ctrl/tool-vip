@@ -2,13 +2,14 @@ import { useState } from 'react';
 import { api, type Job, type UploadedFile } from '../api.ts';
 import { useApp } from '../App.tsx';
 import { FileDrop, JobTable, Seg } from '../components.tsx';
+import { sliceRanges, type SliceMode } from '../../server/cuts.ts';
 
 type Op = 'concat' | 'slice' | 'frames' | 'lastFrame' | 'slideshow' | 'upscale';
 
 const INFO: Record<Op, string> = {
-  concat: 'Ghép các video theo thứ tự đã chọn. Video khác kích thước được tự căn về khung của video đầu, video không có tiếng được chèn tiếng im lặng.',
-  slice: 'Chia mỗi video thành các đoạn dài N giây.',
-  frames: 'Xuất ảnh JPG, cứ N giây một khung hình.',
+  concat: 'Ghép các video theo thứ tự đã chọn, có thể cắt bỏ vài giây đầu/cuối mỗi video (ví dụ khung hình lặp khi nối cảnh) và thêm chuyển cảnh. Video khác kích thước được căn về khung của video đầu, video không có tiếng được chèn tiếng im lặng.',
+  slice: 'Chia mỗi video: theo độ dài, thành N phần bằng nhau, lấy N đoạn ngẫu nhiên, cắt tại các mốc, hoặc chỉ lấy các khoảng A-B.',
+  frames: 'Xuất ảnh JPG: cứ N giây một khung, N khung rải đều, hoặc một khung mỗi khi đổi cảnh.',
   lastFrame: 'Lấy khung hình cuối của mỗi video, để làm điểm mở đầu cho cảnh tiếp theo.',
   upscale:
     'Phóng to ảnh hoặc video 2×, 3× hoặc 4×. Real-ESRGAN (AI, chạy trên card đồ hoạ của máy) cho chi tiết sắc nét; ffmpeg chỉ phóng to và làm nét nhẹ, nhanh nhưng không thêm chi tiết. Video giữ nguyên tiếng.',
@@ -21,10 +22,38 @@ export function ToolsPage() {
   const [files, setFiles] = useState<UploadedFile[]>([]);
   const [every, setEvery] = useState(8);
   const [batchId, setBatchId] = useState('');
+  const [sliceMode, setSliceMode] = useState<SliceMode>('every');
+  const [count, setCount] = useState(5);
+  const [minS, setMinS] = useState(2);
+  const [maxS, setMaxS] = useState(5);
+  const [cutText, setCutText] = useState('');
+  const [framesMode, setFramesMode] = useState<'every' | 'count' | 'scene'>('every');
+  const [threshold, setThreshold] = useState(0.3);
+  const [trimStart, setTrimStart] = useState(0);
+  const [trimEnd, setTrimEnd] = useState(0);
+  const [transition, setTransition] = useState<'none' | 'fade' | 'crossfade'>('none');
+  const [tDur, setTDur] = useState(0.5);
+
+  // Syntax check for typed timestamps / ranges (whether they fit each video is checked when it runs).
+  let cutError = '';
+  if (op === 'slice' && (sliceMode === 'timestamps' || sliceMode === 'ranges')) {
+    try {
+      sliceRanges({ mode: sliceMode, text: cutText }, 1e9);
+    } catch (e) {
+      cutError = (e as Error).message;
+    }
+  }
 
   const run = async () => {
     try {
-      const r = await api.post<{ batchId: string; jobs: Job[] }>('/api/tools', { op, inputs: files.map((f) => f.path), everySeconds: every });
+      const r = await api.post<{ batchId: string; jobs: Job[] }>('/api/tools', {
+        op,
+        inputs: files.map((f) => f.path),
+        everySeconds: every,
+        slice: op === 'slice' ? { mode: sliceMode, everySeconds: every, count, minSeconds: minS, maxSeconds: maxS, text: cutText } : undefined,
+        frames: op === 'frames' ? { mode: framesMode, count, threshold } : undefined,
+        join: op === 'concat' ? { trimStart, trimEnd, transition, duration: tDur } : undefined,
+      });
       setBatchId(r.batchId);
       toast(`Đã thêm ${r.jobs.length} job`);
     } catch (e) {
@@ -84,13 +113,72 @@ export function ToolsPage() {
               ))}
             </div>
           )}
-          {(op === 'slice' || op === 'frames') && (
-            <label className="field">
-              {op === 'slice' ? 'Độ dài mỗi đoạn (giây)' : 'Mỗi bao nhiêu giây lấy 1 khung'}
-              <input type="number" min={op === 'slice' ? 1 : 0.1} step={op === 'slice' ? 1 : 0.1} value={every} onChange={(e) => setEvery(Number(e.target.value))} />
-            </label>
+          {op === 'slice' && (
+            <>
+              <Seg
+                value={sliceMode}
+                onChange={setSliceMode}
+                options={[
+                  ['every', 'Theo độ dài'],
+                  ['parts', 'Theo số phần'],
+                  ['random', 'Ngẫu nhiên'],
+                  ['timestamps', 'Theo mốc'],
+                  ['ranges', 'Khoảng A-B'],
+                ]}
+              />
+              <div className="fields">
+                {sliceMode === 'every' && <NumField label="Độ dài mỗi đoạn (giây)" value={every} min={1} step={1} onChange={setEvery} />}
+                {(sliceMode === 'parts' || sliceMode === 'random') && <NumField label={sliceMode === 'parts' ? 'Số phần bằng nhau' : 'Số đoạn'} value={count} min={1} step={1} onChange={setCount} />}
+                {sliceMode === 'random' && (
+                  <>
+                    <NumField label="Ngắn nhất (giây)" value={minS} min={0.5} step={0.5} onChange={setMinS} />
+                    <NumField label="Dài nhất (giây)" value={maxS} min={minS} step={0.5} onChange={setMaxS} />
+                  </>
+                )}
+              </div>
+              {(sliceMode === 'timestamps' || sliceMode === 'ranges') && (
+                <label className="field">
+                  {sliceMode === 'timestamps' ? 'Mốc cắt, cách nhau bằng dấu phẩy (giây hoặc phút:giây)' : 'Mỗi dòng một khoảng cần lấy'}
+                  <textarea rows={3} value={cutText} onChange={(e) => setCutText(e.target.value)} placeholder={sliceMode === 'timestamps' ? '0:05, 0:12.5, 1:03' : '0:03-0:08\n1:00-1:10'} />
+                  {cutText.trim() && cutError && <span className="hint" style={{ color: 'var(--err)' }}>{cutError}</span>}
+                </label>
+              )}
+            </>
           )}
-          <button className="btn primary" disabled={!files.length || (op === 'concat' && files.length < 2)} onClick={run}>
+          {op === 'frames' && (
+            <>
+              <Seg
+                value={framesMode}
+                onChange={setFramesMode}
+                options={[
+                  ['every', 'Mỗi N giây'],
+                  ['count', 'Theo số lượng'],
+                  ['scene', 'Khi đổi cảnh'],
+                ]}
+              />
+              <div className="fields">
+                {framesMode === 'every' && <NumField label="Mỗi bao nhiêu giây lấy 1 khung" value={every} min={0.1} step={0.1} onChange={setEvery} />}
+                {framesMode === 'count' && <NumField label="Số khung, rải đều" value={count} min={1} step={1} onChange={setCount} />}
+                {framesMode === 'scene' && <NumField label="Độ nhạy (0.1 nhạy – 0.6 chỉ cảnh đổi hẳn)" value={threshold} min={0.05} max={0.9} step={0.05} onChange={setThreshold} />}
+              </div>
+            </>
+          )}
+          {op === 'concat' && (
+            <div className="fields">
+              <NumField label="Cắt bỏ đầu mỗi video (giây)" value={trimStart} min={0} step={0.1} onChange={setTrimStart} />
+              <NumField label="Cắt bỏ cuối mỗi video (giây)" value={trimEnd} min={0} step={0.1} onChange={setTrimEnd} />
+              <label className="field">
+                Chuyển cảnh
+                <select value={transition} onChange={(e) => setTransition(e.target.value as typeof transition)}>
+                  <option value="none">Cắt thẳng</option>
+                  <option value="fade">Mờ qua đen</option>
+                  <option value="crossfade">Hoà vào nhau</option>
+                </select>
+              </label>
+              {transition !== 'none' && <NumField label="Thời gian chuyển (giây)" value={tDur} min={0.1} max={2} step={0.1} onChange={setTDur} />}
+            </div>
+          )}
+          <button className="btn primary" disabled={!files.length || (op === 'concat' && files.length < 2) || !!cutError} onClick={run}>
             Chạy
           </button>
             </>
@@ -99,6 +187,15 @@ export function ToolsPage() {
         <div className="panel">{batchId ? <JobTable jobs={queue.jobs.filter((j) => j.batchId === batchId)} compact /> : <div className="empty">Kết quả sẽ hiện ở đây.</div>}</div>
       </div>
     </>
+  );
+}
+
+function NumField({ label, value, onChange, min, max, step }: { label: string; value: number; onChange: (v: number) => void; min?: number; max?: number; step?: number }) {
+  return (
+    <label className="field">
+      {label}
+      <input type="number" value={value} min={min} max={max} step={step} onChange={(e) => onChange(Number(e.target.value))} />
+    </label>
   );
 }
 

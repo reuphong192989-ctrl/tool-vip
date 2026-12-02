@@ -12,11 +12,12 @@ import { maskCredential } from './keypool.ts';
 import { hasRealesrgan, probe, REALESRGAN_MODELS } from './providers/local.ts';
 import { validateProject, type TimelineProject } from './timeline.ts';
 import { composeVoice, type VoiceRequest } from './voice.ts';
+import { sliceRanges, type SliceSpec } from './cuts.ts';
 import { ProviderError } from './types.ts';
 import { modelsFor } from './providers/registry.ts';
 import { JobQueue } from './queue.ts';
 import { dirs, extOf, mimeOf, newId, resolveFile, saveSettings } from './store.ts';
-import type { Job, MediaKind, ModelInfo, ProviderAdapter, Settings, SlideshowSpec, UpscaleSpec } from './types.ts';
+import type { Job, MediaKind, ModelInfo, ProviderAdapter, Settings, SlideshowSpec, ToolSpec, UpscaleSpec } from './types.ts';
 
 export interface AppDeps {
   providers: Map<string, ProviderAdapter>;
@@ -260,6 +261,9 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'upscale';
     inputs: string[];
     everySeconds?: number;
+    slice?: SliceSpec;
+    frames?: { mode?: string; count?: number; threshold?: number };
+    join?: { trimStart?: number; trimEnd?: number; transition?: string; duration?: number };
     engine?: string;
     scale?: number;
     model?: string;
@@ -270,6 +274,43 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     if (!Array.isArray(body.inputs) || !body.inputs.length) throw new HttpError(400, 'Chưa chọn tệp');
     checkFiles(body.inputs);
     if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
+    let slice: SliceSpec | undefined;
+    if (body.op === 'slice' && body.slice) {
+      const modes = ['every', 'parts', 'random', 'timestamps', 'ranges'];
+      if (!modes.includes(body.slice.mode)) throw new HttpError(400, `slice.mode phải là một trong: ${modes.join(', ')}`);
+      slice = {
+        mode: body.slice.mode,
+        everySeconds: Number(body.slice.everySeconds) || undefined,
+        count: Number(body.slice.count) || undefined,
+        minSeconds: Number(body.slice.minSeconds) || undefined,
+        maxSeconds: Number(body.slice.maxSeconds) || undefined,
+        text: body.slice.text === undefined ? undefined : String(body.slice.text),
+        seed: Number(body.slice.seed) || Date.now() % 100000,
+      };
+      // Syntax of timestamps / ranges is checked now; whether they fit the video, when it runs.
+      if (slice.mode === 'timestamps' || slice.mode === 'ranges') {
+        try {
+          sliceRanges(slice, 1e9);
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+      }
+    }
+    let frames: { mode: 'every' | 'count' | 'scene'; count?: number; threshold?: number } | undefined;
+    if (body.op === 'frames' && body.frames) {
+      const mode = body.frames.mode === 'count' || body.frames.mode === 'scene' ? body.frames.mode : 'every';
+      frames = { mode, count: Number(body.frames.count) || undefined, threshold: Number(body.frames.threshold) || undefined };
+    }
+    let join: ToolSpec['join'];
+    if (body.op === 'concat' && body.join) {
+      const t = body.join.transition;
+      join = {
+        trimStart: Math.max(0, Number(body.join.trimStart) || 0),
+        trimEnd: Math.max(0, Number(body.join.trimEnd) || 0),
+        transition: t === 'fade' || t === 'crossfade' ? t : 'none',
+        duration: Number(body.join.duration) || 0.5,
+      };
+    }
     let upscale: UpscaleSpec | undefined;
     if (body.op === 'upscale') {
       for (const f of body.inputs) if (!/^(image|video)\//.test(mimeOf(f))) throw new HttpError(400, `Không phải ảnh/video: ${f}`);
@@ -287,7 +328,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
         provider: 'local',
         model: body.op,
         kind: 'tool' as MediaKind,
-        tool: { op: body.op, everySeconds: body.everySeconds, upscale },
+        tool: { op: body.op, everySeconds: body.everySeconds, slice, frames, join, upscale },
         prompt: `${body.op}: ${inputs.map((i) => path.basename(i)).join(', ')}`.slice(0, 200),
         params: {},
         refs: [],

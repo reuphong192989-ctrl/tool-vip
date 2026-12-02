@@ -1,3 +1,4 @@
+import type { SliceSpec } from './cuts.ts';
 import type { TimelineProject } from './timeline.ts';
 // Shared types for the studio server.
 
@@ -83,6 +84,12 @@ export interface ToolSpec {
   timeline?: TimelineProject;
   /** slice: segment length in seconds. frames: one frame every N seconds. */
   everySeconds?: number;
+  /** slice: other ways to cut (parts, random, timestamps, ranges). */
+  slice?: SliceSpec;
+  /** frames: every N seconds (default), N frames spread evenly, or one at each scene change. */
+  frames?: { mode: 'every' | 'count' | 'scene'; count?: number; threshold?: number };
+  /** concat: trim every clip's head / tail, transition between clips. */
+  join?: { trimStart?: number; trimEnd?: number; transition?: 'none' | 'fade' | 'crossfade'; duration?: number };
   /** subtitles: one line per clip, shown for that clip's real duration. */
   cues?: string[];
   /** subtitles: font size (libass units, ~18 = medium). */

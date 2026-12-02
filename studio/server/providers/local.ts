@@ -4,6 +4,7 @@ import path from 'node:path';
 import { cuesFromDurations, parseSrt, toSrt, type Cue } from '../story.ts';
 import { mimeOf } from '../store.ts';
 import { clipLength, layoutClips, validateProject, type TimelineProject } from '../timeline.ts';
+import { sliceRanges, type SliceSpec } from '../cuts.ts';
 import { ProviderError, type GenContext, type GenOutput, type ProviderAdapter, type SlideshowSpec, type StoryMixSpec, type ToolSpec, type UpscaleSpec } from '../types.ts';
 
 /** Video tools on the local machine through ffmpeg. They run in the same queue as AI jobs. */
@@ -522,6 +523,71 @@ async function storyMix(all: string[], spec: StoryMixSpec, ctx: GenContext): Pro
   return [{ filePath: out, mimeType: 'video/mp4' }];
 }
 
+/** Cuts exact pieces (re-encoded so every piece starts on its own frame). */
+async function slicePieces(file: string, spec: SliceSpec, ctx: GenContext): Promise<GenOutput[]> {
+  const info = await probe(file, ctx.signal);
+  let ranges: [number, number][];
+  try {
+    ranges = sliceRanges(spec, info.duration);
+  } catch (e) {
+    throw new ProviderError('invalid', (e as Error).message);
+  }
+  const dir = path.join(ctx.tmpDir, `slice-${Date.now()}`);
+  await fs.mkdir(dir, { recursive: true });
+  const out: GenOutput[] = [];
+  for (const [i, [a, b]] of ranges.entries()) {
+    const f = path.join(dir, `part-${String(i + 1).padStart(3, '0')}.mp4`);
+    await run(FFMPEG, ['-y', '-ss', a.toFixed(3), '-i', file, '-t', (b - a).toFixed(3), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', f], ctx.signal);
+    out.push({ filePath: f, mimeType: 'video/mp4' });
+    ctx.progress((i + 1) / ranges.length);
+  }
+  return out;
+}
+
+/** N frames spread evenly (middle of each Nth), or one frame at each scene change (plus the first). */
+async function framesBy(file: string, spec: NonNullable<ToolSpec['frames']>, ctx: GenContext): Promise<GenOutput[]> {
+  const dir = path.join(ctx.tmpDir, `frames-${Date.now()}`);
+  await fs.mkdir(dir, { recursive: true });
+  if (spec.mode === 'scene') {
+    const th = Math.max(0.05, Math.min(0.9, spec.threshold ?? 0.3));
+    await run(FFMPEG, ['-y', '-i', file, '-vf', `select='eq(n\\,0)+gt(scene\\,${th})'`, '-vsync', 'vfr', '-frames:v', '500', '-q:v', '2', path.join(dir, 'scene-%04d.jpg')], ctx.signal);
+  } else {
+    const n = Math.max(1, Math.min(500, Math.round(spec.count ?? 10)));
+    const { duration } = await probe(file, ctx.signal);
+    for (let i = 0; i < n; i++) {
+      const t = ((i + 0.5) * duration) / n;
+      await run(FFMPEG, ['-y', '-ss', t.toFixed(3), '-i', file, '-frames:v', '1', '-q:v', '2', path.join(dir, `frame-${String(i + 1).padStart(4, '0')}.jpg`)], ctx.signal);
+      ctx.progress((i + 1) / n);
+    }
+  }
+  return (await fs.readdir(dir)).sort().map((p) => ({ filePath: path.join(dir, p), mimeType: 'image/jpeg' }));
+}
+
+/** Join with head/tail trims and a transition: built as a timeline project on the first clip's frame. */
+async function joinTrimmed(files: string[], spec: NonNullable<ToolSpec['join']>, ctx: GenContext): Promise<GenOutput[]> {
+  if (files.length < 2) throw new ProviderError('invalid', 'Cần ít nhất 2 video để ghép');
+  const metas = await Promise.all(files.map((f) => probe(f, ctx.signal)));
+  const head = Math.max(0, spec.trimStart ?? 0);
+  const tail = Math.max(0, spec.trimEnd ?? 0);
+  const clips = metas.map((m, i) => {
+    const out = m.duration - tail;
+    if (out - head < 0.3) throw new ProviderError('invalid', `Video ${i + 1} (${m.duration.toFixed(1)} giây) quá ngắn để cắt ${head} giây đầu và ${tail} giây cuối`);
+    return { id: String(i), src: String(i), in: head, out, duration: m.duration, volume: 1 };
+  });
+  const { width: w, height: h } = metas[0];
+  const project: TimelineProject = {
+    clips,
+    audio: [],
+    subtitles: [],
+    transition: { type: spec.transition ?? 'none', duration: Math.max(0.1, Math.min(2, spec.duration ?? 0.5)) },
+    aspectRatio: w && h ? `${w}:${h}` : '16:9',
+    size: Math.min(w, h) >= 1000 ? 1080 : 720,
+    fontSize: 18,
+    burnSubtitles: false,
+  };
+  return renderTimeline(files, project, ctx);
+}
+
 export const localProvider: ProviderAdapter = {
   id: 'local',
   label: 'Công cụ video trên máy (ffmpeg)',
@@ -543,17 +609,26 @@ export const localProvider: ProviderAdapter = {
     const op = req.tool?.op ?? (req.model as 'concat');
     if (!files.length) throw new ProviderError('invalid', 'Chưa có tệp đầu vào');
     switch (op) {
-      case 'concat':
+      case 'concat': {
+        const j = req.tool?.join;
+        if (j && (j.trimStart || j.trimEnd || (j.transition && j.transition !== 'none'))) return joinTrimmed(files, j, ctx);
         return concat(files, ctx);
+      }
       case 'lastFrame': {
         const out = path.join(ctx.tmpDir, `lastframe-${Date.now()}.jpg`);
         await extractLastFrame(files[0], out, ctx.signal);
         return [{ filePath: out, mimeType: 'image/jpeg' }];
       }
-      case 'slice':
-        return (await Promise.all(files.map((f) => slice(f, Math.max(1, req.tool?.everySeconds ?? 8), ctx)))).flat();
-      case 'frames':
+      case 'slice': {
+        const sp = req.tool?.slice;
+        if (sp && sp.mode !== 'every') return (await Promise.all(files.map((f) => slicePieces(f, sp, ctx)))).flat();
+        return (await Promise.all(files.map((f) => slice(f, Math.max(1, sp?.everySeconds ?? req.tool?.everySeconds ?? 8), ctx)))).flat();
+      }
+      case 'frames': {
+        const fr = req.tool?.frames;
+        if (fr && fr.mode !== 'every') return (await Promise.all(files.map((f) => framesBy(f, fr, ctx)))).flat();
         return (await Promise.all(files.map((f) => frames(f, Math.max(0.05, req.tool?.everySeconds ?? 1), ctx)))).flat();
+      }
       case 'subtitles':
         return subtitles(files, req.tool!, ctx);
       case 'slideshow':
