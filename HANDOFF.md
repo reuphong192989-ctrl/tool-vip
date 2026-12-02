@@ -1,0 +1,81 @@
+# Bàn giao phiên làm việc (02/12/2026)
+
+## Bối cảnh
+
+Người dùng muốn làm một công cụ giống **G-Labs Studio** của Duckspace (https://duckspace.net/g-labs-studio/, docs công khai ở https://github.com/duckmartians/G-Labs-Studio) nhưng tối ưu hơn. Phần đăng nhập tài khoản các nền tảng AI người dùng sẽ tự lo bằng adapter riêng.
+
+Tóm tắt phân tích G-Labs Studio:
+- App desktop (Windows/macOS) bán theo gói BASIC/PLUS/MAX. Nó không chạy mô hình AI: nó tự động hoá tài khoản Google Flow (Veo 3.1, Omni Flash, Nano Banana), Google Vids/Pics, ChatGPT, Meta Vibes, Grok của người dùng.
+- Extension "Auth Helper" lấy token reCAPTCHA Enterprise trên `flow.google.com` (có đoạn né phát hiện `extension_hijack_detected`) và cookie `sso` của grok.com, gửi về app qua `http://127.0.0.1:18923`. Tên biến bị làm rối có chủ đích.
+- **Không** viết lại phần lấy token, cookie hay né chống bot; người dùng tự cắm adapter.
+
+## Đã làm: `studio/` (VIP Studio)
+
+Đã commit trên nhánh `ccr-d56a480d-yzuiou`. Đọc `studio/README.md` trước.
+
+- Server Node/Express + giao diện React/Vite. Chạy: `cd studio && npm install && npm run build && npm start`, mở http://127.0.0.1:8787.
+- Hàng đợi dạng đồ thị phụ thuộc (`studio/server/queue.ts`): ảnh → video → khung cuối → cảnh sau → ghép. Có giới hạn luồng theo nhà cung cấp, kho key có cooldown (`keypool.ts`), thử lại theo loại lỗi.
+- Ghép lô (`compose.ts`): các chế độ `single`, `imageToVideo`, `chain`, tuỳ chọn `concat`. Thẻ trong dòng như `[8s] [9:16] [x3]` (`prompts.ts`), nhân vật `@tên` (`characters.ts`).
+- Adapter: Gemini (Nano Banana/Imagen/Veo), OpenAI, xAI, mock offline, ffmpeg local. Plugin riêng đặt ở `studio/server/providers/plugins/` (mẫu `_template.ts`).
+- Webhook API `/api/v1/*` có API key và callback ký HMAC.
+- Test: `cd studio && npm test` (10/10 qua). **Adapter Gemini/OpenAI/xAI chưa chạy thử với key thật.**
+- Chưa làm: upscaler Real-ESRGAN, timeline chỉnh video, slideshow theo phụ đề, nhập `.xlsx`, đóng gói Electron/Tauri.
+
+## Việc dở: xem playlist hướng dẫn G-Labs Studio
+
+Playlist: https://youtube.com/playlist?list=PLGHIReR0l_N2TbhPADNwn0aRbJfLf5YSj ("Hướng Dẫn G-Labs Studio", 36 video, khoảng 6,5 giờ).
+
+Mục tiêu: xem hết các clip, rút ra tính năng, luồng UX và chi tiết để bổ sung hoặc cải tiến VIP Studio.
+
+Trở ngại ở phiên trước (máy cloud):
+- YouTube đưa IP máy cloud vào trang CAPTCHA `google.com/sorry` sau một loạt request song song. Đừng mở song song; không giải hay né CAPTCHA.
+- vidIQ chỉ còn 15 credit (lấy lời thoại 5 credit/video, xem cả hình 25 credit/video).
+- Lệnh cài `yt-dlp` bị hệ thống phân quyền từ chối.
+- **Nên làm tiếp trên máy của người dùng bằng Chrome thật**: mở từng video, bật "Hiện bản chép lời", đọc lời thoại và chụp màn hình các đoạn thao tác.
+
+| # | ID | Thời lượng | Tiêu đề |
+|---|---|---|---|
+| 1 | rBGjYihLTv4 | 8:01 | Hướng Dẫn Tải, Cài Đặt & Cập Nhật G-Labs Studio Trên Windows & macOS |
+| 2 | ujCN4m_4bDA | 32:36 | [P1] Tạo Ảnh AI Hàng Loạt, Ảnh 4K, Đồng Nhất Nhân Vật, Xóa Logo |
+| 3 | vUbZOvaScZo | 54:37 | [P2] Tạo Video AI Hàng Loạt, Workflow, Dựng Video, Nâng Cấp Ảnh, Webhook API |
+| 4 | 1MogumftvJE | 10:23 | Đồng Nhất Nhân Vật AI Bằng Ảnh Tham Chiếu |
+| 5 | P7PDYflN3FA | 9:44 | Kết Nối AI Agent Với Webhook G-Labs Studio, Voice Studio và Flow Music |
+| 6 | 7TDSxMwTIqM | 7:50 | [P3] Video AI Đồng Nhất Nhân Vật Với Character Sheet |
+| 7 | U7MCP3-qHrc | 3:27 | [P4] Google Flow: Tăng Giới Hạn Tạo Ảnh Gấp 6 Lần Với Google AI Family |
+| 8 | YhHvAgCQq3I | 7:28 | [P5] Khắc Phục Lỗi Google Flow: Oops, Something Went Wrong & Unusual Activity |
+| 9 | Mf-MZgQ1RoY | 2:07 | Khắc phục lỗi Google Flow với Proton VPN |
+| 10 | ULqkG6b1Dc4 | 12:47 | G-Labs Voice Studio A-Z: Clone Giọng, TTS, Hội Thoại AI, Bóc Tách Văn Bản |
+| 11 | TSbwkP82NII | 12:57 | Cài Đặt G-Labs Automation v4.0 Cho Người Mới |
+| 12 | RGKU_HFz-NM | 5:59 | G-Labs Automation Thêm Tạo Ảnh & Video Bằng Grok Hàng Loạt |
+| 13 | xwq8eMdyZHQ | 5:16 | Sử Dụng G-Labs Voice Studio |
+| 14 | Opoc__tGX1s | 11:17 | Bí Quyết X10 Năng Suất Làm YouTube, Tập 1 |
+| 15 | vmqOoHtobu0 | 17:35 | Video AI Điện Ảnh Công Thức 7 Bước, Tập 2 |
+| 16 | iG6wmdfDYX0 | 11:44 | Studio Làm Phim AI Tự Động, Scene Builder, Tập 3 |
+| 17 | sKr-cbLeZHE | 20:30 | Tự Động Hóa Kênh YouTube Faceless, Tập 4 |
+| 18 | rAVWzPF2EkQ | 4:41 | Cài Đặt G-Labs Automation Trên Windows Và macOS |
+| 19 | -11961sEisA | 1:39 | Biến clip AI thành video hoàn chỉnh (Video Studio) |
+| 20 | 09udNkFTSIw | 1:30 | Thư viện nhân vật |
+| 21 | 5hyhufP32ik | 2:04 | Meta Vibes hàng loạt, tự xoá logo |
+| 22 | DyTaS5vMHDQ | 2:36 | Tạo 100 ảnh AI tự động (Flow Image) |
+| 23 | E-CphFYzFh8 | 2:27 | Video Veo & Omni tự động (Flow Video) |
+| 24 | EymDb-Iya00 | 1:28 | Webhook API |
+| 25 | RjsgWuwnVO4 | 1:46 | Xoá logo video, cắt video, trích khung, upscale |
+| 26 | lBW_yqNS9g4 | 1:53 | Sửa ảnh bằng lời nhắc (Google Pics) |
+| 27 | pRBqgUVfdFU | 1:55 | Tự động nối ảnh AI thành video (Workflow) |
+| 28 | tAMs1_y-hhc | 2:09 | Google Vids: clip 1080p 3-10 giây |
+| 29 | 3J8GdUEfFlI | 8:57 | Voice Studio: sao chép giọng, đọc văn bản, lồng tiếng |
+| 30 | EZgy1XUfsmM | 16:12 | Story Machine: chủ đề/kịch bản/phụ đề/storyboard thành video AI |
+| 31 | bypemVBVOHo | 6:04 | Extension Auto Flow |
+| 32 | qTh2PDmVbgg | 3:52 | Extension Auto Vibes |
+| 33 | ojcgtSNgRhU | 4:16 | Extension ChatGPT Image Auto |
+| 34 | cUsaCd654KE | 5:09 | Omni Flash 1.2 + Nano Banana 2.1 (G-Labs Studio 4.0.9) |
+| 35 | a9RmQQar8Lg | 7:18 | Extension Auto Pics |
+| 36 | tr64rz2Dz9Y | 9:44 | Extension Auto Vids |
+
+Ưu tiên xem: 3 ([P2]), 2 ([P1]), 30 (Story Machine), 16 (Scene Builder), 5 (AI Agent + Webhook), 6 (Character Sheet), 17 (faceless).
+
+## Bước tiếp theo đề xuất
+
+1. Xem playlist theo thứ tự ưu tiên trên; ghi lại tính năng và luồng UX vào `studio/docs/glabs-notes.md`.
+2. So với `studio/README.md`, lập danh sách tính năng còn thiếu (Story Machine, Voice Studio, Scene Builder, upscaler…), chọn làm tiếp theo yêu cầu của người dùng.
+3. Chạy thử adapter Gemini với key thật một lô nhỏ.
