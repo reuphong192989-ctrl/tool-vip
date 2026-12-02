@@ -2,6 +2,8 @@
 
 Tạo ảnh và video AI hàng loạt trên máy của bạn: hàng đợi song song, nối cảnh, nhân vật nhất quán, công cụ video và Webhook API. Mỗi nhà cung cấp là một adapter cắm vào được.
 
+**Hướng dẫn sử dụng có hình ảnh: [docs/huong-dan](docs/huong-dan/README.md).** Ký số bộ cài: [docs/huong-dan/ky-so.md](docs/huong-dan/ky-so.md).
+
 ## Chạy
 
 Cần Node.js 22+ và ffmpeg (cho nối cảnh, ghép video, công cụ video).
@@ -26,7 +28,7 @@ npm start                         # chạy thử app
 npm run dist                      # tạo bộ cài cho hệ điều hành đang dùng vào desktop/release
 ```
 
-`npm run dist:win`, `dist:mac`, `dist:linux` chọn riêng từng hệ (bộ cài Windows nên tạo trên Windows, bản macOS phải tạo trên Mac). Bộ cài chưa ký số: Windows SmartScreen và macOS Gatekeeper sẽ hỏi lần đầu mở. Bản đóng gói mang theo cả `node_modules` của studio nên khá nặng (khoảng 450 MB sau khi giải nén).
+`npm run dist:win`, `dist:mac`, `dist:linux` chọn riêng từng hệ (bộ cài Windows cần Windows hoặc Wine, bản macOS phải tạo trên Mac). Cách dễ nhất: GitHub Actions › **Desktop installers** › **Run workflow** (`.github/workflows/desktop.yml`) tạo cả ba bộ cài trên máy Windows, Mac, Linux thật, tự ký số nếu repo có chứng chỉ trong secrets ([hướng dẫn](docs/huong-dan/ky-so.md)); tag `desktop-v*` thì gắn bộ cài vào Release. Bộ cài chỉ mang thư viện chạy của studio (không có Vite, TypeScript): bản Linux AppImage khoảng 140 MB. Biểu tượng ở `desktop/build/`.
 
 ### Giao diện
 
@@ -214,6 +216,6 @@ Callback gửi `{"event":"job.finished","job":{…}}` cho từng job và `{"even
 - Nâng độ phân giải: chưa có các model ngoài Real-ESRGAN (UltraSharp, Remacri…) và chưa có khung so sánh trước/sau; phần Real-ESRGAN đã kiểm bằng chương trình giả lập cùng dòng lệnh, **chưa chạy với bản Real-ESRGAN thật**.
 - Voice Studio: chưa có nhân bản giọng, chưa có nhiều người nói trong một đoạn; các model giọng đọc **chưa chạy với key thật**. Timeline chưa có nhiều track video chồng nhau, chữ/logo đè hình, xuất sang CapCut.
 - Workflow: chưa có node Timeline/Slideshow/Story, chưa có điều kiện rẽ nhánh hay vòng lặp, chưa xem nhật ký theo node (xem ở Hàng đợi).
-- App desktop: chưa có biểu tượng riêng, chưa ký số, chưa tự cập nhật; chưa kèm ffmpeg trong bộ cài. Bộ cài Windows/macOS chưa tạo thử (đã chạy và đóng gói thử bản Linux).
+- App desktop: chưa tự cập nhật, chưa kèm ffmpeg trong bộ cài; ký số cần chứng chỉ của bạn (đã có sẵn đường ký trên GitHub Actions).
 - Tiếng Anh: mới dịch khung ứng dụng, Hàng đợi, Cài đặt; các trang khác và thông báo lỗi từ server vẫn là tiếng Việt.
 - Các adapter Gemini/OpenAI/xAI viết theo SDK và tài liệu chính thức nhưng **chưa chạy thử với key thật**; luồng đầu-cuối đã kiểm bằng provider thử nghiệm.

@@ -77,6 +77,7 @@ async function createWindow() {
     minHeight: 600,
     title: 'VIP Studio',
     autoHideMenuBar: true,
+    icon: path.join(__dirname, 'logo.png'),
     webPreferences: { contextIsolation: true, sandbox: true },
   });
   win.on('closed', () => (win = null));

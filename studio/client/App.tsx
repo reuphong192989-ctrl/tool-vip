@@ -84,7 +84,7 @@ export function App() {
       <div className="app">
         <aside className="sidebar">
           <div className="brand">
-            <span className="logo">V</span> VIP Studio
+            <img className="logo" src="/logo.png" alt="" /> VIP Studio
           </div>
           {PAGES.map((p) => (
             <button key={p.id} className={`nav ${page === p.id ? 'active' : ''}`} onClick={() => setPage(p.id)}>

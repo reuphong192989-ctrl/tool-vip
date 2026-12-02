@@ -1,0 +1,88 @@
+# Builds the VIP Studio desktop installers on real Windows, macOS and Linux machines.
+# Runs by hand (Actions › Desktop installers › Run workflow), on a push that changes studio/desktop, or on a tag
+# desktop-v* (which also attaches the installers to a GitHub release).
+#
+# Code signing is optional and only uses repository secrets (Settings › Secrets and variables › Actions):
+#   Windows: WIN_CSC_LINK (the .pfx file, base64), WIN_CSC_KEY_PASSWORD
+#   macOS:   MAC_CSC_LINK (Developer ID Application .p12, base64), MAC_CSC_KEY_PASSWORD,
+#            APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID (notarization)
+# Without them the installers are built unsigned.
+name: Desktop installers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['desktop-v*']
+    paths: ['studio/desktop/**', '.github/workflows/desktop.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: --win
+          - os: macos-latest
+            target: --mac --arm64 --x64
+          - os: ubuntu-latest
+            target: --linux
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: studio/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: |
+          (cd .. && npm ci --no-audit --no-fund)
+          npm ci --no-audit --no-fund
+      - name: Build installer
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          extra=""
+          if [ "$RUNNER_OS" = "Windows" ] && [ -n "$WIN_CSC_LINK" ]; then
+            export CSC_LINK="$WIN_CSC_LINK" CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD"
+            echo "Ký số bản Windows bằng chứng chỉ trong secrets"
+          elif [ "$RUNNER_OS" = "macOS" ] && [ -n "$MAC_CSC_LINK" ]; then
+            export CSC_LINK="$MAC_CSC_LINK" CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            echo "Ký số bản macOS bằng chứng chỉ trong secrets"
+            if [ -n "$APPLE_ID" ]; then extra="-c.mac.notarize=true"; echo "Sẽ notarize với Apple"; fi
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            echo "Không có chứng chỉ: tạo bộ cài chưa ký số"
+          fi
+          node prepare.cjs
+          npx electron-builder ${{ matrix.target }} -p never $extra
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VIP-Studio-${{ runner.os }}
+          path: |
+            studio/desktop/release/*.exe
+            studio/desktop/release/*.dmg
+            studio/desktop/release/*.AppImage
+          if-no-files-found: error
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            studio/desktop/release/*.exe
+            studio/desktop/release/*.dmg
+            studio/desktop/release/*.AppImage

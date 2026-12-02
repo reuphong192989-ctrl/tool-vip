@@ -7,10 +7,11 @@
   "main": "main.cjs",
   "scripts": {
     "start": "npm --prefix .. run build && electron .",
-    "dist": "npm --prefix .. run build && electron-builder",
-    "dist:win": "npm --prefix .. run build && electron-builder --win",
-    "dist:mac": "npm --prefix .. run build && electron-builder --mac",
-    "dist:linux": "npm --prefix .. run build && electron-builder --linux"
+    "prepare-studio": "node prepare.cjs",
+    "dist": "node prepare.cjs && electron-builder -p never",
+    "dist:win": "node prepare.cjs && electron-builder --win -p never",
+    "dist:mac": "node prepare.cjs && electron-builder --mac -p never",
+    "dist:linux": "node prepare.cjs && electron-builder --linux -p never"
   },
   "devDependencies": {
     "electron": "^45.6.0",
@@ -19,17 +20,70 @@
   "build": {
     "appId": "vn.vipstudio.desktop",
     "productName": "VIP Studio",
-    "directories": { "output": "release" },
-    "files": ["main.cjs", "loading.html"],
-    "extraResources": [
-      { "from": "../dist", "to": "studio/dist" },
-      { "from": "../server", "to": "studio/server", "filter": ["**/*", "!**/*.test.ts"] },
-      { "from": "../package.json", "to": "studio/package.json" },
-      { "from": "../node_modules", "to": "studio/node_modules" }
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "loading.html",
+      "logo.png"
     ],
-    "win": { "target": "nsis" },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
-    "mac": { "target": "dmg", "category": "public.app-category.video" },
-    "linux": { "target": "AppImage", "category": "AudioVideo" }
+    "extraResources": [
+      {
+        "from": "../dist",
+        "to": "studio/dist"
+      },
+      {
+        "from": "../server",
+        "to": "studio/server",
+        "filter": [
+          "**/*",
+          "!**/*.test.ts"
+        ]
+      },
+      {
+        "from": "staging/package.json",
+        "to": "studio/package.json"
+      },
+      {
+        "from": "staging/node_modules",
+        "to": "studio/node_modules"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "VIP Studio",
+      "artifactName": "VIP-Studio-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "artifactName": "VIP-Studio-${version}-${arch}.${ext}",
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "AudioVideo",
+      "icon": "build/icon.png",
+      "artifactName": "VIP-Studio-${version}-${arch}.${ext}"
+    }
   }
 }
