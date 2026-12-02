@@ -28,9 +28,13 @@ export interface GenParams {
 }
 
 export interface ToolSpec {
-  op: 'concat' | 'lastFrame' | 'slice' | 'frames';
+  op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'subtitles';
   /** slice: segment length in seconds. frames: one frame every N seconds. */
   everySeconds?: number;
+  /** subtitles: one line per clip, shown for that clip's real duration. */
+  cues?: string[];
+  /** subtitles: font size (libass units, ~18 = medium). */
+  fontSize?: number;
 }
 
 export interface JobInput {

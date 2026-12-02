@@ -23,6 +23,7 @@ export const mockProvider: ProviderAdapter = {
   /** Echoes the idea back as prompts: "<idea> (<category>, variant i, N images)". Reads the IDEA/COUNT lines llm.ts writes. */
   async complete(req, ctx) {
     await sleep(5, ctx.signal);
+    if (req.system.includes('storyboard writer')) return mockStoryboard(req.prompt, req.system);
     const idea = req.prompt.match(/^IDEA:\s*([\s\S]*?)\n(?:[A-Z]+:|$)/m)?.[1]?.trim() ?? '';
     const count = Number(req.prompt.match(/^COUNT:\s*(\d+)/m)?.[1] ?? 1);
     const category = req.system.match(/^Category: (.+)$/m)?.[1] ?? 'default';
@@ -68,4 +69,28 @@ function solidPng(w: number, h: number, [r, g, b]: number[]) {
   ihdr.writeUInt32BE(h, 4);
   ihdr.set([8, 2, 0, 0, 0], 8);
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** Storyboard for tests: one scene per topic shot, script sentence, or numbered subtitle line. */
+function mockStoryboard(prompt: string, system: string) {
+  let texts: string[];
+  const topic = prompt.match(/^TOPIC: (.+)$/m)?.[1];
+  if (topic) {
+    const n = Number(system.match(/as (\d+) consecutive shots/)?.[1] ?? 3);
+    texts = Array.from({ length: n }, (_, i) => `${topic} ${i + 1}`);
+  } else if (prompt.startsWith('SCRIPT:')) {
+    texts = prompt
+      .slice(7)
+      .split(/\n(?:CHARACTERS|$)/)[0]
+      .split(/(?<=[.!?])\s+|\n+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+  } else {
+    texts = [...prompt.matchAll(/^\d+\. (.+)$/gm)].map((m) => m[1]);
+  }
+  if (prompt.includes('!policy')) throw new ProviderError('policy', 'Mock: bị chặn');
+  return JSON.stringify({
+    title: 'Mock story',
+    scenes: texts.map((t, i) => ({ text: t, image: `image of ${t}`, video: `camera moves, scene ${i + 1}: ${t}` })),
+  });
 }

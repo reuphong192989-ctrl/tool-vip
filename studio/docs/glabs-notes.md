@@ -98,6 +98,8 @@ VIP Studio đã có: hàng đợi dạng đồ thị phụ thuộc, ba chế đ�
 
 - **A. Trợ lý LLM: xong (02/12/2026).** Panel trên trang Tạo hàng loạt, `POST /api/v1/prompts/write`, chọn LLM trong Cài đặt. 13 loại prompt ảnh, 12 loại prompt video (có `character_sheet`, `dialogue_scene`), giữ thẻ trong dòng và `@nhân vật` (tự chèn lại nếu LLM làm rơi), gửi kèm mô tả nhân vật cho LLM, một dòng lỗi không làm hỏng cả lô. Adapter: Gemini, OpenAI, xAI (Chat Completions), mock. **Chưa chạy thử với key thật.**
 
+- **B. Story Machine bản đầu: xong (02/12/2026).** Trang riêng và `POST /api/v1/story/plan|render`. Nguồn: chủ đề, kịch bản (giữ nguyên lời), `.srt` (20 dòng mỗi lần gọi LLM, kèm 3 dòng trước làm ngữ cảnh). Storyboard sửa được; dựng bằng ảnh → video, nối cảnh hoặc chỉ video; ghép; chèn phụ đề theo độ dài thật của clip, xuất kèm `.srt`. Chưa có: nhạc nền, lồng tiếng (chờ Voice Studio), khớp thời lượng clip với lời đọc.
+
 ## Đề xuất thứ tự làm
 
 1. **J + K** (nhỏ, sửa nhanh): health, models có năng lực, mã lỗi, sắp xếp lại, độ trễ, `.xlsx`. Agent và n8n dùng ổn ngay.

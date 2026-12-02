@@ -1,15 +1,16 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { ProviderError, type GenContext, type GenOutput, type ProviderAdapter } from '../types.ts';
+import { cuesFromDurations, toSrt } from '../story.ts';
+import { ProviderError, type GenContext, type GenOutput, type ProviderAdapter, type ToolSpec } from '../types.ts';
 
 /** Video tools on the local machine through ffmpeg. They run in the same queue as AI jobs. */
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 
-export function run(bin: string, args: string[], signal?: AbortSignal): Promise<string> {
+export function run(bin: string, args: string[], signal?: AbortSignal, opts: { cwd?: string } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { signal, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(bin, args, { signal, cwd: opts.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     p.stdout.on('data', (d) => (out += d));
@@ -88,6 +89,33 @@ async function frames(file: string, every: number, ctx: GenContext): Promise<Gen
   return list.map((p) => ({ filePath: path.join(dir, p), mimeType: 'image/jpeg' }));
 }
 
+/**
+ * Burns subtitles into the joined video. Inputs: [joined video, clip 1, clip 2, …] (or just the clip when the
+ * story has one scene). Each cue lasts as long as its clip really is, so the text stays in sync even when a
+ * model returned a different length than planned. Also returns the .srt file.
+ */
+async function subtitles(files: string[], tool: ToolSpec, ctx: GenContext): Promise<GenOutput[]> {
+  const cues = tool.cues ?? [];
+  if (!cues.length) throw new ProviderError('invalid', 'Không có dòng phụ đề');
+  const main = files[0];
+  const clips = files.length > cues.length ? files.slice(1, cues.length + 1) : files.slice(0, cues.length);
+  if (clips.length !== cues.length) throw new ProviderError('invalid', `Có ${cues.length} dòng phụ đề nhưng ${clips.length} clip`);
+  const durations = await Promise.all(clips.map(async (c) => (await probe(c, ctx.signal)).duration));
+  const srt = toSrt(cuesFromDurations(cues, durations));
+  // Relative file name + cwd: no path escaping problems inside the filter string (spaces, colons, Windows drives).
+  await fs.writeFile(path.join(ctx.tmpDir, 'subs.srt'), srt, 'utf8');
+  const size = Math.max(8, Math.min(60, Math.round(tool.fontSize ?? 18)));
+  const style = `FontSize=${size},Outline=2,Shadow=0,BorderStyle=1,MarginV=${Math.round(size * 1.3)},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000`;
+  const out = path.join(ctx.tmpDir, `subtitled-${Date.now()}.mp4`);
+  await run(FFMPEG, ['-y', '-i', main, '-vf', `subtitles=subs.srt:charenc=UTF-8:force_style='${style}'`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-c:a', 'copy', '-movflags', '+faststart', out], ctx.signal, { cwd: ctx.tmpDir });
+  const srtOut = path.join(ctx.tmpDir, `subtitles-${Date.now()}.srt`);
+  await fs.writeFile(srtOut, srt, 'utf8');
+  return [
+    { filePath: out, mimeType: 'video/mp4' },
+    { filePath: srtOut, mimeType: 'application/x-subrip' },
+  ];
+}
+
 export const localProvider: ProviderAdapter = {
   id: 'local',
   label: 'Công cụ video trên máy (ffmpeg)',
@@ -97,6 +125,7 @@ export const localProvider: ProviderAdapter = {
     { id: 'lastFrame', label: 'Lấy khung hình cuối', kind: 'tool' },
     { id: 'slice', label: 'Chia video theo giây', kind: 'tool' },
     { id: 'frames', label: 'Xuất khung hình', kind: 'tool' },
+    { id: 'subtitles', label: 'Chèn phụ đề', kind: 'tool' },
   ],
   async generate(req, ctx) {
     const files = req.inputFiles ?? [];
@@ -114,6 +143,8 @@ export const localProvider: ProviderAdapter = {
         return (await Promise.all(files.map((f) => slice(f, Math.max(1, req.tool?.everySeconds ?? 8), ctx)))).flat();
       case 'frames':
         return (await Promise.all(files.map((f) => frames(f, Math.max(0.05, req.tool?.everySeconds ?? 1), ctx)))).flat();
+      case 'subtitles':
+        return subtitles(files, req.tool!, ctx);
       default:
         throw new ProviderError('invalid', `Công cụ không hỗ trợ: ${op}`);
     }

@@ -676,3 +676,18 @@ pre.code {
     padding: 16px;
   }
 }
+
+/* Story Machine storyboard */
+.scenes {
+  max-height: 70vh;
+  overflow: auto;
+  padding-right: 4px;
+}
+.scene {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

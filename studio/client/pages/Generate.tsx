@@ -5,7 +5,7 @@ import { FileDrop, JobTable, QueueControls, Seg } from '../components.tsx';
 import { readXlsx, rowsToCsv } from '../xlsx.ts';
 import { PromptAssistant } from './PromptAssistant.tsx';
 
-interface Stage {
+export interface Stage {
   provider: string;
   model: string;
   aspectRatio: string;
@@ -30,7 +30,7 @@ function loadSaved(): Partial<{ mode: Mode; target: 'image' | 'video'; image: St
   }
 }
 
-function defaultStage(providers: ProviderMeta[], kind: 'image' | 'video'): Stage {
+export function defaultStage(providers: ProviderMeta[], kind: 'image' | 'video'): Stage {
   const p = providers.find((x) => x.id !== 'mock' && x.models.some((m) => m.kind === kind)) ?? providers.find((x) => x.models.some((m) => m.kind === kind));
   const m = p?.models.find((x) => x.kind === kind);
   return {
@@ -47,7 +47,7 @@ function defaultStage(providers: ProviderMeta[], kind: 'image' | 'video'): Stage
   };
 }
 
-function StageEditor({ title, kind, stage, onChange }: { title: string; kind: 'image' | 'video'; stage: Stage; onChange: (s: Stage) => void }) {
+export function StageEditor({ title, kind, stage, onChange }: { title: string; kind: 'image' | 'video'; stage: Stage; onChange: (s: Stage) => void }) {
   const { meta } = useApp();
   const providers = meta!.providers.filter((p) => p.models.some((m) => m.kind === kind));
   const provider = providers.find((p) => p.id === stage.provider) ?? providers[0];
@@ -169,7 +169,7 @@ function StageEditor({ title, kind, stage, onChange }: { title: string; kind: 'i
   );
 }
 
-const toSpec = (s: Stage, kind: 'image' | 'video') => ({
+export const toSpec = (s: Stage, kind: 'image' | 'video') => ({
   provider: s.provider,
   model: s.model,
   params: {

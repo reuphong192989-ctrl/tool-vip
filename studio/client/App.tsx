@@ -1,15 +1,17 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { useMeta, useQueue, type Meta } from './api.ts';
 import { GeneratePage } from './pages/Generate.tsx';
+import { StoryPage } from './pages/Story.tsx';
 import { QueuePage } from './pages/Queue.tsx';
 import { CharactersPage } from './pages/Characters.tsx';
 import { ToolsPage } from './pages/Tools.tsx';
 import { SettingsPage } from './pages/Settings.tsx';
 
-type Page = 'generate' | 'queue' | 'characters' | 'tools' | 'settings';
+type Page = 'generate' | 'story' | 'queue' | 'characters' | 'tools' | 'settings';
 
 const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: 'generate', label: 'Tạo hàng loạt', icon: '✦' },
+  { id: 'story', label: 'Story Machine', icon: '▤' },
   { id: 'queue', label: 'Hàng đợi', icon: '☰' },
   { id: 'characters', label: 'Nhân vật', icon: '◉' },
   { id: 'tools', label: 'Công cụ video', icon: '✂' },
@@ -89,6 +91,8 @@ export function App() {
             <div className="empty">Đang tải…</div>
           ) : page === 'generate' ? (
             <GeneratePage />
+          ) : page === 'story' ? (
+            <StoryPage />
           ) : page === 'queue' ? (
             <QueuePage />
           ) : page === 'characters' ? (

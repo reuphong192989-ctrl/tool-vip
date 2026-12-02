@@ -458,3 +458,115 @@ test('HTTP: prompt assistant keeps tags and @characters, reports missing setup',
     await queue.close();
   }
 });
+
+// ---------- Story Machine ----------
+
+test('srt: parse tags and odd spacing, write back, cues follow real clip lengths', async () => {
+  const { parseSrt, toSrt, cuesFromDurations, snapSeconds } = await import('./story.ts');
+  const cues = parseSrt('﻿1\r\n00:00:01,000 --> 00:00:03,500\r\n<i>Xin chào</i>\r\nthế giới\r\n\r\n2\n00:00:04.2 --> 00:00:06,000\n{\\an8}Dòng hai\n\n3\n00:00:07,000 --> 00:00:08,000\n\n');
+  assert.deepEqual(cues, [
+    { start: 1, end: 3.5, text: 'Xin chào thế giới' },
+    { start: 4.2, end: 6, text: 'Dòng hai' },
+  ]);
+  assert.equal(toSrt(cuesFromDurations(['a', 'b'], [2.04, 8])), '1\n00:00:00,000 --> 00:00:02,040\na\n\n2\n00:00:02,040 --> 00:00:10,040\nb\n');
+  assert.equal(snapSeconds(5, [4, 6, 8]), 6);
+  assert.equal(snapSeconds(10, [4, 6, 8]), 8);
+  assert.equal(snapSeconds(3.4), 3);
+});
+
+test('story plan: topic, script and srt sources through the LLM', async () => {
+  const { providers, settings, queue, chars } = await setup();
+  const { planStory } = await import('./story.ts');
+  chars.upsert({ name: 'Bo', notes: 'small robot', voice: '', images: [] });
+  const deps = {
+    providers,
+    settings,
+    characters: chars,
+    loadImage: async () => ({ path: 'x', mimeType: 'image/png', data: Buffer.alloc(0) }),
+    withCredential: <T,>(p: string, fn: (c: string) => Promise<T>) => queue.withCredential(p, fn),
+  };
+  const llm = { provider: 'mock', model: 'mock-llm' };
+  let b = await planStory({ source: 'topic', text: '@Bo tìm đường về nhà', scenes: 4, seconds: 6, ...llm }, deps);
+  assert.equal(b.scenes.length, 4);
+  assert.equal(b.scenes[0].seconds, 6);
+  assert.match(b.scenes[0].image, /@Bo/);
+  b = await planStory({ source: 'script', text: 'Ngày xưa có một con robot. Nó lạc đường!\nRồi nó về nhà.', ...llm }, deps);
+  assert.deepEqual(b.scenes.map((s) => s.text), ['Ngày xưa có một con robot.', 'Nó lạc đường!', 'Rồi nó về nhà.']);
+  b = await planStory({ source: 'srt', text: '1\n00:00:00,000 --> 00:00:02,500\nMột\n\n2\n00:00:02,500 --> 00:00:09,000\nHai', ...llm }, deps);
+  assert.deepEqual(b.scenes.map((s) => [s.text, s.seconds]), [['Một', 2.5], ['Hai', 6.5]]);
+  assert.equal(b.scenes[1].video, 'camera moves, scene 2: Hai');
+  await assert.rejects(planStory({ source: 'srt', text: 'not a subtitle', ...llm }, deps), /phụ đề/);
+  await queue.close();
+});
+
+test('story render: image → video per scene, join, then subtitles on real clip lengths', { skip: !hasFfmpeg && 'ffmpeg missing' }, async () => {
+  const { queue, chars, settings } = await setup();
+  const { composeStory } = await import('./story.ts');
+  const { probe } = await import('./providers/local.ts');
+  const { batchId, jobs } = composeStory(
+    {
+      title: 'Thử',
+      scenes: [
+        { text: 'Cảnh một', image: 'red room', video: 'slow push in || bad', seconds: 3 },
+        { text: 'Cảnh hai', image: 'blue sky', video: 'pan left', seconds: 9 },
+      ],
+      image: { provider: 'mock', model: 'mock-image' },
+      video: { provider: 'mock', model: 'mock-video', params: { aspectRatio: '16:9' } },
+      subtitles: { enabled: true, fontSize: 20 },
+    },
+    chars,
+    () => [2, 4],
+  );
+  assert.deepEqual(jobs.map((j) => j.kind), ['image', 'video', 'image', 'video', 'tool', 'tool']);
+  assert.equal(jobs[1].params.durationSeconds, 4); // 3 s snapped to the model's 2/4
+  assert.equal(jobs[3].params.durationSeconds, 4);
+  assert.equal(jobs[1].prompt, 'slow push in | bad');
+  assert.deepEqual(jobs[5].deps.map((d) => d.jobId), [jobs[4].tempId, jobs[1].tempId, jobs[3].tempId]);
+  queue.addBatch(jobs);
+  await waitBatch(queue, batchId, 90_000);
+  const list = queue.list({ batchId });
+  assert.ok(list.every((j) => j.status === 'done'), JSON.stringify(list.map((j) => [j.model, j.status, j.error])));
+  const sub = list.find((j) => j.model === 'subtitles')!;
+  assert.equal(sub.outputs.length, 2);
+  const [video, srt] = sub.outputs.map((o) => resolveFile(o, settings.outputDir));
+  assert.match(srt, /\.srt$/);
+  assert.equal(fs.readFileSync(srt, 'utf8'), '1\n00:00:00,000 --> 00:00:04,000\nCảnh một\n\n2\n00:00:04,000 --> 00:00:08,000\nCảnh hai\n');
+  const meta = await probe(video);
+  assert.ok(meta.duration > 7.5 && meta.duration < 8.6, `duration ${meta.duration}`);
+  assert.ok(meta.hasAudio);
+  // one scene: no join job, subtitles read the single clip
+  const one = composeStory({ scenes: [{ text: 'x', image: 'a', video: 'b', seconds: 2 }], mode: 'video', video: { provider: 'mock', model: 'mock-video' } }, chars, () => undefined);
+  assert.deepEqual(one.jobs.map((j) => j.model), ['mock-video', 'subtitles']);
+  assert.throws(() => composeStory({ scenes: [], video: { provider: 'mock', model: 'mock-video' } }, chars, () => undefined), /chưa có cảnh/);
+  await queue.close();
+});
+
+test('HTTP: story plan and render endpoints', async () => {
+  const { providers, settings, queue, chars } = await setup();
+  queue.pause();
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const h = { 'Content-Type': 'application/json', 'X-API-Key': settings.apiKey };
+  try {
+    let r = await fetch(`${base}/story/plan`, { method: 'POST', headers: h, body: JSON.stringify({ source: 'topic', text: 'mèo đi lạc', scenes: 2, provider: 'mock', model: 'mock-llm' }) });
+    assert.equal(r.status, 200);
+    const plan = (await r.json()) as { title: string; scenes: unknown[] };
+    assert.equal(plan.scenes.length, 2);
+    r = await fetch(`${base}/story/render`, {
+      method: 'POST',
+      headers: h,
+      body: JSON.stringify({ ...plan, image: { provider: 'mock', model: 'mock-image' }, video: { provider: 'mock', model: 'mock-video' } }),
+    });
+    assert.equal(r.status, 201);
+    const out = (await r.json()) as { batchId: string; jobs: { model: string }[] };
+    assert.equal(out.jobs.at(-1)!.model, 'subtitles');
+    r = await fetch(`${base}/story/render`, { method: 'POST', headers: h, body: JSON.stringify({ scenes: plan.scenes, video: { provider: 'mock', model: 'mock-video' } }) });
+    assert.equal(r.status, 400);
+    assert.match(((await r.json()) as { error: string }).error, /ảnh/);
+  } finally {
+    server.close();
+    await queue.close();
+  }
+});

@@ -32,6 +32,7 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
   - *Ảnh → Video*: tạo ảnh rồi dựng video từ chính ảnh đó. Viết `prompt ảnh || prompt video` nếu muốn tách hai prompt.
   - *Nối cảnh*: cảnh N bắt đầu từ khung hình cuối của cảnh N-1.
   - Tuỳ chọn tự ghép tất cả video thành một file.
+- **Story Machine**: chủ đề, kịch bản hoặc file phụ đề `.srt` → LLM lên storyboard (mỗi cảnh: lời dẫn, prompt ảnh khung đầu, prompt video, số giây) → bạn sửa, đổi thứ tự, thêm/xoá cảnh → một lô: ảnh → video từng cảnh (hoặc nối cảnh, hoặc chỉ video) → ghép → chèn phụ đề. Phụ đề khớp **độ dài thật** của từng clip (model trả 8 giây dù bạn muốn 7 thì phụ đề vẫn đúng), kèm file `.srt`. Số giây mỗi cảnh tự làm tròn về thời lượng model nhận.
 - **Trợ lý viết prompt**: viết ý tưởng ngắn (mỗi dòng một ý, hoặc một ý ra nhiều biến thể), kèm ảnh cho LLM xem nếu muốn; chọn loại prompt (chân dung, sản phẩm, điện ảnh, character sheet, cảnh hội thoại, MV, UGC…) và ngôn ngữ. Thẻ `[8s]`, `[9:16]` và `@nhân vật` được giữ nguyên. LLM chọn trong Cài đặt (Gemini, OpenAI, xAI hoặc adapter riêng có hàm `complete()`), dùng chung key và giới hạn với nhà cung cấp đó.
 - **Thẻ trong dòng** ghi đè thiết lập chung: `[8s]` `[9:16]` `[x3]` `[seed:42]` `[1080p]` `[no: chữ, logo]`.
 - **Nhập** `.txt` (mỗi dòng một prompt, `#` là ghi chú) `.csv` hoặc Excel `.xlsx` (trang tính đầu tiên; cột `prompt`, tuỳ chọn `aspect`, `duration`, `seed`, `count`).
@@ -80,6 +81,8 @@ Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <ke
 | `POST` | `/api/v1/tools` | `{ "op": "concat|slice|frames|lastFrame", "inputs": [...], "everySeconds" }` |
 | `GET/POST` | `/api/v1/characters` | |
 | `POST` | `/api/v1/prompts/write` | Trợ lý viết prompt, xem bên dưới |
+| `POST` | `/api/v1/story/plan` | Story Machine: lên storyboard, xem bên dưới |
+| `POST` | `/api/v1/story/render` | Story Machine: storyboard → một lô (cảnh, ghép, phụ đề) |
 | `POST` | `/api/v1/queue/run|pause|stop` | |
 | `GET` | `/api/v1/models` | Nhà cung cấp và năng lực từng model, xem bên dưới |
 | `POST` | `/api/v1/jobs/move` | `{ "ids": [...], "to": "top" \| "bottom" }`: job đang chờ chạy trước / sau mọi job khác, giữ thứ tự trong `ids` |
@@ -127,6 +130,27 @@ Mỗi nhà cung cấp: `id`, `label`, `available` (kèm `reason`: `disabled` ho�
 
 Trả `{ "prompts": [...], "warnings": [...], "provider", "model" }`; đưa thẳng `prompts` vào `POST /api/v1/batches`. Một dòng bị từ chối chỉ thành cảnh báo; thiếu key là `400`, mọi key đang nghỉ là `429 rate_limited`.
 
+### Story Machine
+
+`POST /api/v1/story/plan`:
+
+```json
+{ "source": "topic", "text": "Một chú robot lạc trong thành phố mưa", "scenes": 6, "seconds": 8, "category": "cinematic_narrative", "style": "hoạt hình 3D, tông ấm", "narration": "same", "aspectRatio": "16:9" }
+```
+
+`source`: `topic` (viết `scenes` cảnh), `script` (chia kịch bản thành cảnh, giữ nguyên lời; `scenes` là giới hạn trên) hoặc `srt` (mỗi dòng phụ đề một cảnh, số giây lấy từ mốc thời gian). `narration`: `same` hoặc tên ngôn ngữ (`Vietnamese`, `English`…). Có thể thêm `refs`, `provider`, `model`. Trả `{ "title", "scenes": [{ "text", "image", "video", "seconds" }], "warnings", "provider", "model" }`.
+
+`POST /api/v1/story/render`: gửi lại `title`, `scenes` (đã sửa hay chưa) cùng:
+
+| Trường | |
+|---|---|
+| `mode` | `imageToVideo` (mặc định), `chain`, `video` |
+| `image`, `video` | Như `/batches` (`image` bắt buộc với `imageToVideo`) |
+| `subtitles` | `{ "enabled": true, "fontSize": 18 }` (mặc định bật khi có lời dẫn) |
+| `refs`, `label`, `callbackUrl` | Như `/batches` |
+
+Trả như `/batches`. Video cuối là job `subtitles` (2 tệp: `.mp4` và `.srt`), hoặc job `concat` nếu tắt phụ đề.
+
 ### Mã lỗi
 
 Mọi lỗi HTTP trả `{ "error": "<thông báo>", "code": "<mã>" }`:
@@ -158,6 +182,6 @@ Callback gửi `{"event":"job.finished","job":{…}}` cho từng job và `{"even
 ## Chưa làm
 
 - Nâng cấp ảnh bằng Real-ESRGAN.
-- Timeline chỉnh sửa video, slideshow theo phụ đề.
+- Timeline chỉnh sửa video, slideshow theo phụ đề, nhạc nền và lồng tiếng cho Story Machine.
 - Đóng gói thành app desktop (Electron/Tauri): cấu trúc server + giao diện web đã sẵn để bọc.
 - Các adapter Gemini/OpenAI/xAI viết theo SDK và tài liệu chính thức nhưng **chưa chạy thử với key thật**; luồng đầu-cuối đã kiểm bằng provider thử nghiệm.

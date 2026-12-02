@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { CharacterLibrary } from './characters.ts';
 import { CATEGORIES, pickLlm, writePrompts, type WriteRequest } from './llm.ts';
+import { composeStory, planStory, type PlanRequest, type RenderRequest } from './story.ts';
 import { composeBatch, type ComposeRequest } from './compose.ts';
 import { maskCredential } from './keypool.ts';
 import { ProviderError } from './types.ts';
@@ -138,17 +139,20 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     }
   };
 
-  /** Prompt assistant: maps provider errors to HTTP answers (429 when keys are busy, 400 for setup problems). */
-  async function writeWithLlm(req: Request, res: Response) {
-    const body = (req.body ?? {}) as WriteRequest;
-    checkFiles(body.refs ?? []);
-    for (const r of body.refs ?? []) if (!mimeOf(r).startsWith('image/')) throw new HttpError(400, `Không phải ảnh: ${r}`);
+  /**
+   * Runs an LLM task (prompt assistant, storyboard): checks reference images, aborts when the client goes away,
+   * maps provider errors to HTTP answers (429 when keys are busy, 400 for setup problems, 502 upstream).
+   */
+  async function withLlm(req: Request, res: Response, task: (deps: Parameters<typeof writePrompts>[1]) => Promise<unknown>) {
+    const refs = ((req.body ?? {}) as { refs?: string[] }).refs ?? [];
+    checkFiles(refs);
+    for (const r of refs) if (!mimeOf(r).startsWith('image/')) throw new HttpError(400, `Không phải ảnh: ${r}`);
     const controller = new AbortController();
     res.on('close', () => {
       if (!res.writableFinished) controller.abort();
     });
     try {
-      const out = await writePrompts(body, {
+      const out = await task({
         providers,
         settings,
         characters,
@@ -365,7 +369,25 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
 
   ui.post('/uploads', upload.array('files'), wrap(async (req, res) => res.status(201).json(await storeUploads((req.files as Express.Multer.File[]) ?? []))));
 
+  const writeWithLlm = (req: Request, res: Response) => withLlm(req, res, (deps) => writePrompts((req.body ?? {}) as WriteRequest, deps));
+  const planWithLlm = (req: Request, res: Response) => withLlm(req, res, (deps) => planStory((req.body ?? {}) as PlanRequest, deps));
+  function renderStory(body: RenderRequest) {
+    checkFiles(body.refs ?? []);
+    if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
+    try {
+      const composed = composeStory(body, characters, (stage) => {
+        const p = providers.get(stage.provider);
+        return p ? modelsFor(p, settings).find((m) => m.id === stage.model)?.durations : undefined;
+      });
+      return { batchId: composed.batchId, jobs: queue.addBatch(composed.jobs) };
+    } catch (e) {
+      throw new HttpError(400, (e as Error).message);
+    }
+  }
+
   ui.post('/prompts/write', wrap(writeWithLlm));
+  ui.post('/story/plan', wrap(planWithLlm));
+  ui.post('/story/render', wrap((req, res) => res.status(201).json(renderStory(req.body ?? {}))));
   ui.get('/characters', (_req, res) => res.json(characters.list()));
   ui.post(
     '/characters',
@@ -505,6 +527,14 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     }),
   );
   v1.post('/prompts/write', wrap(writeWithLlm));
+  v1.post('/story/plan', wrap(planWithLlm));
+  v1.post(
+    '/story/render',
+    wrap((req, res) => {
+      const r = renderStory(req.body ?? {});
+      res.status(201).json({ batchId: r.batchId, statusUrl: `/api/v1/batches/${r.batchId}`, jobs: r.jobs.map((j) => publicJob(j)) });
+    }),
+  );
   v1.get('/characters', (_req, res) => res.json(characters.list()));
   v1.post(
     '/characters',
