@@ -1,14 +1,27 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { cuesFromDurations, parseSrt, toSrt, type Cue } from '../story.ts';
 import { mimeOf } from '../store.ts';
 import { clipLength, layoutClips, validateProject, type TimelineProject } from '../timeline.ts';
-import { ProviderError, type GenContext, type GenOutput, type ProviderAdapter, type SlideshowSpec, type ToolSpec } from '../types.ts';
+import { ProviderError, type GenContext, type GenOutput, type ProviderAdapter, type SlideshowSpec, type ToolSpec, type UpscaleSpec } from '../types.ts';
 
 /** Video tools on the local machine through ffmpeg. They run in the same queue as AI jobs. */
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
+/** Real-ESRGAN ncnn-vulkan build (https://github.com/xinntao/Real-ESRGAN, "portable executable"). */
+export const REALESRGAN = () => process.env.REALESRGAN_PATH || 'realesrgan-ncnn-vulkan';
+export const REALESRGAN_MODELS = ['realesrgan-x4plus', 'realesrgan-x4plus-anime', 'realesr-animevideov3'];
+
+/** True when the Real-ESRGAN program can be started. Checked again at most once a minute. */
+let esrganCheck = { at: 0, ok: false, bin: '' };
+export function hasRealesrgan() {
+  const bin = REALESRGAN();
+  if (Date.now() - esrganCheck.at < 60_000 && esrganCheck.bin === bin) return esrganCheck.ok;
+  const r = spawnSync(bin, ['-h'], { timeout: 5000, stdio: 'ignore' });
+  esrganCheck = { at: Date.now(), ok: !r.error, bin };
+  return esrganCheck.ok;
+}
 
 export function run(bin: string, args: string[], signal?: AbortSignal, opts: { cwd?: string } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -32,12 +45,17 @@ export function run(bin: string, args: string[], signal?: AbortSignal, opts: { c
 
 export async function probe(file: string, signal?: AbortSignal) {
   const out = await run(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', file], signal);
-  const j = JSON.parse(out) as { format?: { duration?: string }; streams?: { codec_type: string; width?: number; height?: number }[] };
+  const j = JSON.parse(out) as { format?: { duration?: string }; streams?: { codec_type: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string }[] };
   const v = j.streams?.find((s) => s.codec_type === 'video');
+  const rate = (r?: string) => {
+    const [a, b] = (r ?? '').split('/').map(Number);
+    return a > 0 && b > 0 ? a / b : 0;
+  };
   return {
     duration: Number(j.format?.duration ?? 0),
     width: v?.width ?? 0,
     height: v?.height ?? 0,
+    fps: rate(v?.avg_frame_rate) || rate(v?.r_frame_rate) || 30,
     hasAudio: !!j.streams?.some((s) => s.codec_type === 'audio'),
   };
 }
@@ -346,6 +364,78 @@ async function renderTimeline(files: string[], p: TimelineProject, ctx: GenConte
   return outputs;
 }
 
+/** Model's own scale: animevideov3 can do 2/3/4, the x4plus models only 4 (resized afterwards). */
+const nativeScale = (model: string, want: number) => (model === 'realesr-animevideov3' ? want : 4);
+
+/** Runs Real-ESRGAN on one image file or a folder of frames. */
+async function esrgan(input: string, output: string, spec: UpscaleSpec, ctx: GenContext) {
+  const model = REALESRGAN_MODELS.includes(spec.model ?? '') ? spec.model! : 'realesrgan-x4plus';
+  const args = ['-i', input, '-o', output, '-n', model, '-s', String(nativeScale(model, spec.scale)), '-f', 'png'];
+  try {
+    await run(REALESRGAN(), args, ctx.signal);
+  } catch (e) {
+    if (e instanceof ProviderError && /Không tìm thấy/.test(e.message))
+      throw new ProviderError('invalid', 'Chưa cài Real-ESRGAN: tải bản realesrgan-ncnn-vulkan, giải nén rồi đặt biến REALESRGAN_PATH tới tệp chạy (kèm thư mục models), hoặc chọn kiểu ffmpeg.');
+    throw e;
+  }
+}
+
+/**
+ * Upscales an image or a video by `scale`. Real-ESRGAN works frame by frame on videos (slow on long clips: about
+ * 30 frames per second of video); the original sound is kept. Output is scaled exactly W×scale, H×scale.
+ */
+async function upscale(file: string, spec: UpscaleSpec, ctx: GenContext): Promise<GenOutput[]> {
+  const scale = ([2, 3, 4].includes(spec.scale) ? spec.scale : 2) as 2 | 3 | 4;
+  const mime = mimeOf(file);
+  const isVideo = mime.startsWith('video/');
+  if (!isVideo && !mime.startsWith('image/')) throw new ProviderError('invalid', `Không phải ảnh/video: ${path.basename(file)}`);
+  const info = await probe(file, ctx.signal);
+  if (!info.width || !info.height) throw new ProviderError('invalid', 'Không đọc được kích thước');
+  const W = Math.round((info.width * scale) / 2) * 2;
+  const H = Math.round((info.height * scale) / 2) * 2;
+  if (W * H > 7680 * 4320) throw new ProviderError('invalid', `Kết quả ${W}×${H} lớn hơn 8K, chọn hệ số nhỏ hơn`);
+  const resize = `scale=${W}:${H}:flags=lanczos`;
+  const stamp = Date.now();
+  const base = path.basename(file).replace(/\.[^.]+$/, '');
+
+  if (!isVideo) {
+    const out = path.join(ctx.tmpDir, `${base}-x${scale}-${stamp}.png`);
+    if (spec.engine === 'ffmpeg') {
+      await run(FFMPEG, ['-y', '-i', file, '-vf', `${resize},unsharp=5:5:0.6`, '-frames:v', '1', out], ctx.signal);
+    } else {
+      const raw = path.join(ctx.tmpDir, `esrgan-${stamp}.png`);
+      await esrgan(file, raw, { ...spec, scale }, ctx);
+      // Bring the model's own scale to the one asked for (no-op when equal).
+      await run(FFMPEG, ['-y', '-i', raw, '-vf', resize, '-frames:v', '1', out], ctx.signal);
+    }
+    ctx.progress(1);
+    return [{ filePath: out, mimeType: 'image/png' }];
+  }
+
+  const out = path.join(ctx.tmpDir, `${base}-x${scale}-${stamp}.mp4`);
+  const enc = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+  if (spec.engine === 'ffmpeg') {
+    await run(FFMPEG, ['-y', '-i', file, '-vf', `${resize},unsharp=5:5:0.5`, ...enc, '-c:a', 'copy', out], ctx.signal);
+    ctx.progress(1);
+    return [{ filePath: out, mimeType: 'video/mp4' }];
+  }
+  const frames = Math.round(info.duration * info.fps);
+  if (frames > 18_000) throw new ProviderError('invalid', `Video quá dài cho Real-ESRGAN (${frames} khung hình, tối đa 18000); cắt ngắn hoặc chọn ffmpeg`);
+  const dir = path.join(ctx.tmpDir, `upscale-${stamp}`);
+  await fs.mkdir(path.join(dir, 'in'), { recursive: true });
+  await fs.mkdir(path.join(dir, 'out'), { recursive: true });
+  await run(FFMPEG, ['-y', '-i', file, '-vsync', '0', path.join(dir, 'in', '%08d.png')], ctx.signal);
+  ctx.progress(0.1);
+  await esrgan(path.join(dir, 'in'), path.join(dir, 'out'), { ...spec, scale }, ctx);
+  ctx.progress(0.9);
+  const fps = info.fps.toFixed(5);
+  const args = ['-y', '-framerate', fps, '-i', path.join(dir, 'out', '%08d.png'), '-i', file, '-map', '0:v', '-map', '1:a?', '-vf', resize, ...enc, '-c:a', 'copy', '-shortest', out];
+  await run(FFMPEG, args, ctx.signal);
+  await fs.rm(dir, { recursive: true, force: true });
+  ctx.progress(1);
+  return [{ filePath: out, mimeType: 'video/mp4' }];
+}
+
 export const localProvider: ProviderAdapter = {
   id: 'local',
   label: 'Công cụ video trên máy (ffmpeg)',
@@ -358,6 +448,7 @@ export const localProvider: ProviderAdapter = {
     { id: 'subtitles', label: 'Chèn phụ đề', kind: 'tool' },
     { id: 'slideshow', label: 'Slideshow theo phụ đề', kind: 'tool' },
     { id: 'timeline', label: 'Xuất timeline', kind: 'tool' },
+    { id: 'upscale', label: 'Nâng độ phân giải', kind: 'tool' },
   ],
   async generate(req, ctx) {
     const files = req.inputFiles ?? [];
@@ -379,6 +470,8 @@ export const localProvider: ProviderAdapter = {
         return subtitles(files, req.tool!, ctx);
       case 'slideshow':
         return slideshow(files, req.tool?.slideshow ?? {}, ctx);
+      case 'upscale':
+        return (await Promise.all(files.map((f) => upscale(f, req.tool?.upscale ?? { engine: 'ffmpeg', scale: 2 }, ctx)))).flat();
       case 'timeline':
         if (!req.tool?.timeline) throw new ProviderError('invalid', 'Thiếu dự án timeline');
         return renderTimeline(files, req.tool.timeline, ctx);

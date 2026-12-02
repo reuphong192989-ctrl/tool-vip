@@ -21,6 +21,7 @@ export interface Meta {
   outputDir: string;
   providers: ProviderMeta[];
   llm: LlmMeta;
+  tools: { realesrgan: boolean; realesrganModels: string[] };
 }
 
 export interface WriteResult {

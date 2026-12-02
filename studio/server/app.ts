@@ -9,13 +9,13 @@ import { CATEGORIES, pickLlm, writePrompts, type WriteRequest } from './llm.ts';
 import { composeStory, parseSrt, planStory, type PlanRequest, type RenderRequest } from './story.ts';
 import { composeBatch, type ComposeRequest } from './compose.ts';
 import { maskCredential } from './keypool.ts';
-import { probe } from './providers/local.ts';
+import { hasRealesrgan, probe, REALESRGAN_MODELS } from './providers/local.ts';
 import { validateProject, type TimelineProject } from './timeline.ts';
 import { ProviderError } from './types.ts';
 import { modelsFor } from './providers/registry.ts';
 import { JobQueue } from './queue.ts';
 import { dirs, extOf, mimeOf, newId, resolveFile, saveSettings } from './store.ts';
-import type { Job, MediaKind, ModelInfo, ProviderAdapter, Settings, SlideshowSpec } from './types.ts';
+import type { Job, MediaKind, ModelInfo, ProviderAdapter, Settings, SlideshowSpec, UpscaleSpec } from './types.ts';
 
 export interface AppDeps {
   providers: Map<string, ProviderAdapter>;
@@ -131,6 +131,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
       current: currentLlm(),
       categories: Object.fromEntries(Object.entries(CATEGORIES).map(([t, cats]) => [t, Object.entries(cats).map(([id, c]) => ({ id, label: c.label }))])),
     },
+    tools: { realesrgan: hasRealesrgan(), realesrganModels: REALESRGAN_MODELS },
   });
 
   const currentLlm = () => {
@@ -252,10 +253,29 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     }
   }
 
-  function submitTool(body: { op: 'concat' | 'lastFrame' | 'slice' | 'frames'; inputs: string[]; everySeconds?: number; label?: string }) {
-    if (!['concat', 'lastFrame', 'slice', 'frames'].includes(body.op)) throw new HttpError(400, 'op không hợp lệ');
-    if (!body.inputs?.length) throw new HttpError(400, 'Chưa chọn tệp');
+  function submitTool(body: {
+    op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'upscale';
+    inputs: string[];
+    everySeconds?: number;
+    engine?: string;
+    scale?: number;
+    model?: string;
+    label?: string;
+    callbackUrl?: string;
+  }) {
+    if (!['concat', 'lastFrame', 'slice', 'frames', 'upscale'].includes(body.op)) throw new HttpError(400, 'op không hợp lệ');
+    if (!Array.isArray(body.inputs) || !body.inputs.length) throw new HttpError(400, 'Chưa chọn tệp');
     checkFiles(body.inputs);
+    if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
+    let upscale: UpscaleSpec | undefined;
+    if (body.op === 'upscale') {
+      for (const f of body.inputs) if (!/^(image|video)\//.test(mimeOf(f))) throw new HttpError(400, `Không phải ảnh/video: ${f}`);
+      const engine = body.engine === 'ffmpeg' ? 'ffmpeg' : 'realesrgan';
+      if (engine === 'realesrgan' && !hasRealesrgan())
+        throw new HttpError(400, 'Chưa cài Real-ESRGAN (realesrgan-ncnn-vulkan). Đặt biến REALESRGAN_PATH tới tệp chạy, hoặc dùng engine "ffmpeg".');
+      if (body.model && !REALESRGAN_MODELS.includes(body.model)) throw new HttpError(400, `model phải là một trong: ${REALESRGAN_MODELS.join(', ')}`);
+      upscale = { engine, scale: body.scale === 3 ? 3 : body.scale === 4 ? 4 : 2, model: body.model };
+    }
     const batchId = `${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${newId(4)}`;
     const perFile = body.op !== 'concat';
     const groups = perFile ? body.inputs.map((i) => [i]) : [body.inputs];
@@ -264,7 +284,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
         provider: 'local',
         model: body.op,
         kind: 'tool' as MediaKind,
-        tool: { op: body.op, everySeconds: body.everySeconds },
+        tool: { op: body.op, everySeconds: body.everySeconds, upscale },
         prompt: `${body.op}: ${inputs.map((i) => path.basename(i)).join(', ')}`.slice(0, 200),
         params: {},
         refs: [],
@@ -273,7 +293,8 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
         characters: [],
         batchId,
         index,
-        label: body.label ?? 'Công cụ video',
+        label: body.label ?? (body.op === 'upscale' ? 'Nâng độ phân giải' : 'Công cụ video'),
+        callbackUrl: body.callbackUrl,
       })),
     );
     return { batchId, jobs };
@@ -589,7 +610,12 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
           ...(reason ? { reason } : {}),
           credentialCount: ps?.credentials.length ?? 0,
           concurrency: ps?.concurrency,
-          models: modelsFor(p, settings).map(modelCapabilities),
+          models: modelsFor(p, settings).map((m) => {
+            const cap = modelCapabilities(m);
+            // Which upscale engines this machine has (Real-ESRGAN is an optional local program).
+            if (p.id === 'local' && m.id === 'upscale') return { ...cap, engines: hasRealesrgan() ? ['realesrgan', 'ffmpeg'] : ['ffmpeg'], realesrganModels: REALESRGAN_MODELS };
+            return cap;
+          }),
         };
       }),
     ),

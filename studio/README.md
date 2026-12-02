@@ -22,6 +22,7 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
 | `STUDIO_HOST` | `127.0.0.1` | Đặt `0.0.0.0` để máy khác gọi API (bắt buộc có API key) |
 | `STUDIO_PLUGIN_DIR` | | Thư mục chứa adapter riêng |
 | `FFMPEG_PATH`, `FFPROBE_PATH` | `ffmpeg`, `ffprobe` | Đường dẫn ffmpeg |
+| `REALESRGAN_PATH` | `realesrgan-ncnn-vulkan` | Tệp chạy Real-ESRGAN (bản ncnn-vulkan, để thư mục `models` cạnh nó). Không bắt buộc: thiếu thì chỉ nâng độ phân giải bằng ffmpeg được |
 
 Đầu ra mặc định: `<data>/output/<ngày>/<lô>/001_ten-prompt_xxxx.png` (đổi trong Cài đặt).
 
@@ -40,6 +41,7 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
 - **Nhân vật**: gõ `@tên` trong prompt, studio gắn ảnh tham chiếu và bản mô tả cố định (thêm giọng nói cho video).
 - **Hàng đợi**: Chạy / Tạm dừng / Dừng, chạy lại, hủy, đưa job đã chọn **lên đầu / xuống cuối** (bộ lọc *Chờ* hiện đúng thứ tự sẽ chạy), xem nhật ký từng job, cập nhật trực tiếp qua SSE. Khởi động lại không mất việc.
 - **Công cụ video (ffmpeg)**: ghép (tự căn kích thước, chèn tiếng im lặng), chia đoạn, xuất khung hình, lấy khung cuối.
+- **Nâng độ phân giải** ảnh và video 2×/3×/4×: Real-ESRGAN trên máy (model ảnh thật, anime, video anime; video xử lý từng khung, giữ tiếng) hoặc ffmpeg (lanczos + làm nét nhẹ, không AI).
 - **Slideshow theo phụ đề**: ảnh (hoặc clip ngắn) + file `.srt` + lời đọc/nhạc tuỳ chọn → video. Ảnh thứ N hiện trong lúc dòng phụ đề thứ N chạy (khoảng lặng giữa hai dòng giữ ảnh trước); ít ảnh hơn số dòng thì mỗi ảnh trải đều trên nhiều dòng. Hiệu ứng zoom/lia (Ken Burns) hoặc xen kẽ, mờ dần giữa ảnh, 16:9 / 9:16 / 1:1 / 4:5, 720p hoặc 1080p, chèn phụ đề. Không có phụ đề thì mỗi ảnh hiện N giây.
 - **Timeline**: thư viện (video, ảnh, nhạc, lời đọc, hoặc lấy kết quả từ một lô đã tạo), 3 track: video (cắt đầu/cuối, tách tại đầu phát, kéo thả đổi thứ tự, âm lượng), phụ đề (nạp `.srt`, sửa chữ và thời gian, kéo để dời), âm thanh (vị trí, bỏ qua đầu tệp, độ dài, âm lượng). Hai nút khớp tự động: phụ đề theo clip, hoặc clip theo phụ đề. Xem trước có phụ đề và nhạc, hoàn tác / làm lại, tự lưu trong trình duyệt, lưu/mở dự án `.json`. Xuất: cắt thẳng, mờ qua đen hoặc hoà vào nhau (crossfade), 4 tỷ lệ, 720p/1080p, trộn nhạc, in phụ đề, kèm `.srt`.
 - **Webhook API** cho n8n, Make, Zapier, script, AI agent, có callback chủ động.
@@ -83,7 +85,7 @@ Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <ke
 | `POST` | `/api/v1/slideshow` | `{ "inputs": [ảnh…], "audio", "srt", "effect": "mixed\|zoomIn\|zoomOut\|panLeft\|panRight\|none", "fade": 0.3, "aspectRatio": "9:16", "size": 1080, "burnSubtitles": true, "fontSize": 18, "secondsPerItem": 4 }` |
 | `POST` | `/api/v1/timeline/render` | `{ "project": { "clips": [{ "src", "in", "out", "duration", "volume" }], "audio": [{ "src", "start", "in", "length", "volume" }], "subtitles": [{ "start", "end", "text" }], "transition": { "type": "none\|fade\|crossfade", "duration": 0.5 }, "aspectRatio": "16:9", "size": 1080, "fontSize": 18, "burnSubtitles": true } }`. Ảnh: `in` 0, `out` = số giây hiện. Phụ đề tính theo giờ tuyệt đối trên timeline. |
 | `GET` | `/api/v1/probe?path=` | Độ dài, kích thước, có tiếng hay không của một tệp đã tải lên. |
-| `POST` | `/api/v1/tools` | `{ "op": "concat|slice|frames|lastFrame", "inputs": [...], "everySeconds" }` |
+| `POST` | `/api/v1/tools` | `{ "op": "concat|slice|frames|lastFrame|upscale", "inputs": [...], "everySeconds" }`. Với `upscale`: `"engine": "realesrgan|ffmpeg", "scale": 2|3|4, "model": "realesrgan-x4plus|realesrgan-x4plus-anime|realesr-animevideov3"`; mỗi tệp một job. Model `upscale` của provider `local` trong `/api/v1/models` có `engines`: thiếu `realesrgan` nghĩa là máy chưa cài Real-ESRGAN. |
 | `GET/POST` | `/api/v1/characters` | |
 | `POST` | `/api/v1/prompts/write` | Trợ lý viết prompt, xem bên dưới |
 | `POST` | `/api/v1/story/plan` | Story Machine: lên storyboard, xem bên dưới |
@@ -186,7 +188,7 @@ Callback gửi `{"event":"job.finished","job":{…}}` cho từng job và `{"even
 
 ## Chưa làm
 
-- Nâng cấp ảnh bằng Real-ESRGAN.
+- Nâng độ phân giải: chưa có các model ngoài Real-ESRGAN (UltraSharp, Remacri…) và chưa có khung so sánh trước/sau; phần Real-ESRGAN đã kiểm bằng chương trình giả lập cùng dòng lệnh, **chưa chạy với bản Real-ESRGAN thật**.
 - Nhạc nền và lồng tiếng cho Story Machine (chờ Voice Studio); timeline chưa có nhiều track video chồng nhau, chữ/logo đè hình, xuất sang CapCut.
 - Đóng gói thành app desktop (Electron/Tauri): cấu trúc server + giao diện web đã sẵn để bọc.
 - Các adapter Gemini/OpenAI/xAI viết theo SDK và tài liệu chính thức nhưng **chưa chạy thử với key thật**; luồng đầu-cuối đã kiểm bằng provider thử nghiệm.

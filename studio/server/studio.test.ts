@@ -782,3 +782,80 @@ test('HTTP: timeline render with trim, a still image, crossfade, music and subti
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('HTTP: upscale images and videos with ffmpeg and with a Real-ESRGAN program', { skip: !hasFfmpeg && 'ffmpeg missing' }, async () => {
+  const { providers, settings, queue, chars } = await setup();
+  const { probe, run } = await import('./providers/local.ts');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'up-'));
+  // Stand-in with the same command line as realesrgan-ncnn-vulkan (-i -o -n -s -f), scaling with ffmpeg.
+  const fake = path.join(tmp, 'fake-esrgan.sh');
+  fs.writeFileSync(
+    fake,
+    `#!/bin/sh
+while [ $# -gt 0 ]; do case "$1" in -i) IN="$2"; shift;; -o) OUT="$2"; shift;; -s) S="$2"; shift;; -n) N="$2"; shift;; esac; shift; done
+[ -z "$IN" ] && exit 0
+echo "$N" >> "${tmp}/models.txt"
+if [ -d "$IN" ]; then for f in "$IN"/*.png; do ffmpeg -loglevel error -y -i "$f" -vf "scale=iw*$S:ih*$S" "$OUT/$(basename "$f")" || exit 1; done
+else ffmpeg -loglevel error -y -i "$IN" -vf "scale=iw*$S:ih*$S" "$OUT" || exit 1; fi
+`,
+  );
+  fs.chmodSync(fake, 0o755);
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const h = { 'Content-Type': 'application/json', 'X-API-Key': settings.apiKey };
+  const old = process.env.REALESRGAN_PATH;
+  try {
+    const mk = async (name: string, args: string[]) => {
+      const f = path.join(tmp, name);
+      await run('ffmpeg', ['-y', ...args, f]);
+      return { name, data: fs.readFileSync(f).toString('base64') };
+    };
+    const files = [
+      await mk('small.png', ['-f', 'lavfi', '-i', 'testsrc=s=160x90', '-frames:v', '1']),
+      await mk('small.mp4', ['-f', 'lavfi', '-i', 'testsrc=s=160x90:d=1:r=10', '-f', 'lavfi', '-i', 'sine=d=1', '-shortest', '-pix_fmt', 'yuv420p']),
+    ];
+    const up = (await (await fetch(`${base}/uploads`, { method: 'POST', headers: h, body: JSON.stringify({ files }) })).json()) as { path: string }[];
+    const inputs = up.map((u) => u.path);
+    const go = async (body: object) => {
+      const r = await fetch(`${base}/tools`, { method: 'POST', headers: h, body: JSON.stringify({ op: 'upscale', inputs, ...body }) });
+      assert.equal(r.status, 201, await r.clone().text());
+      const { batchId } = (await r.json()) as { batchId: string };
+      await waitBatch(queue, batchId, 90_000);
+      const jobs = queue.list({ batchId });
+      for (const j of jobs) assert.equal(j.status, 'done', j.error);
+      return Promise.all(jobs.map((j) => probe(resolveFile(j.outputs[0], settings.outputDir))));
+    };
+    // ffmpeg engine
+    let [img, vid] = await go({ engine: 'ffmpeg', scale: 3 });
+    assert.deepEqual([img.width, img.height], [480, 270]);
+    assert.deepEqual([vid.width, vid.height], [480, 270]);
+    assert.ok(vid.hasAudio);
+
+    // Real-ESRGAN missing → clear 400
+    process.env.REALESRGAN_PATH = path.join(tmp, 'nope');
+    let r = await fetch(`${base}/tools`, { method: 'POST', headers: h, body: JSON.stringify({ op: 'upscale', inputs, engine: 'realesrgan' }) });
+    assert.equal(r.status, 400);
+    assert.match(((await r.json()) as { error: string }).error, /REALESRGAN_PATH/);
+
+    // x4plus works at 4× and is resized to the 2× asked for; frames of the video go through as a folder
+    process.env.REALESRGAN_PATH = fake;
+    const models = (await (await fetch(`${base}/models`, { headers: h })).json()) as { id: string; models: { id: string; engines?: string[] }[] }[];
+    assert.deepEqual(models.find((p) => p.id === 'local')!.models.find((m) => m.id === 'upscale')!.engines, ['realesrgan', 'ffmpeg']);
+    [img, vid] = await go({ engine: 'realesrgan', scale: 2, model: 'realesrgan-x4plus-anime' });
+    assert.deepEqual([img.width, img.height], [320, 180]);
+    assert.deepEqual([vid.width, vid.height], [320, 180]);
+    assert.ok(vid.hasAudio);
+    assert.ok(Math.abs(vid.duration - 1) < 0.15, `duration ${vid.duration}`);
+    assert.match(fs.readFileSync(path.join(tmp, 'models.txt'), 'utf8'), /realesrgan-x4plus-anime/);
+    r = await fetch(`${base}/tools`, { method: 'POST', headers: h, body: JSON.stringify({ op: 'upscale', inputs, model: 'bogus' }) });
+    assert.equal(r.status, 400);
+  } finally {
+    if (old === undefined) delete process.env.REALESRGAN_PATH;
+    else process.env.REALESRGAN_PATH = old;
+    server.close();
+    await queue.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

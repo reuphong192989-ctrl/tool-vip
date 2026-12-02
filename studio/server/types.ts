@@ -44,8 +44,17 @@ export interface SlideshowSpec {
   audioIndex?: number;
 }
 
+export interface UpscaleSpec {
+  /** realesrgan: the local Real-ESRGAN (ncnn-vulkan) program, AI. ffmpeg: lanczos + light sharpening, no AI. */
+  engine: 'realesrgan' | 'ffmpeg';
+  scale: 2 | 3 | 4;
+  /** Real-ESRGAN model name, e.g. realesrgan-x4plus, realesrgan-x4plus-anime, realesr-animevideov3. */
+  model?: string;
+}
+
 export interface ToolSpec {
-  op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'subtitles' | 'slideshow' | 'timeline';
+  op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'subtitles' | 'slideshow' | 'timeline' | 'upscale';
+  upscale?: UpscaleSpec;
   slideshow?: SlideshowSpec;
   /** timeline: the project; every clip/audio `src` is the index (as text) of its file in the job's inputs. */
   timeline?: TimelineProject;

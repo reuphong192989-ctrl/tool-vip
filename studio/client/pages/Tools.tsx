@@ -3,13 +3,15 @@ import { api, type Job, type UploadedFile } from '../api.ts';
 import { useApp } from '../App.tsx';
 import { FileDrop, JobTable, Seg } from '../components.tsx';
 
-type Op = 'concat' | 'slice' | 'frames' | 'lastFrame' | 'slideshow';
+type Op = 'concat' | 'slice' | 'frames' | 'lastFrame' | 'slideshow' | 'upscale';
 
 const INFO: Record<Op, string> = {
   concat: 'Ghép các video theo thứ tự đã chọn. Video khác kích thước được tự căn về khung của video đầu, video không có tiếng được chèn tiếng im lặng.',
   slice: 'Chia mỗi video thành các đoạn dài N giây.',
   frames: 'Xuất ảnh JPG, cứ N giây một khung hình.',
   lastFrame: 'Lấy khung hình cuối của mỗi video, để làm điểm mở đầu cho cảnh tiếp theo.',
+  upscale:
+    'Phóng to ảnh hoặc video 2×, 3× hoặc 4×. Real-ESRGAN (AI, chạy trên card đồ hoạ của máy) cho chi tiết sắc nét; ffmpeg chỉ phóng to và làm nét nhẹ, nhanh nhưng không thêm chi tiết. Video giữ nguyên tiếng.',
   slideshow: 'Ghép ảnh (hoặc clip ngắn) thành video theo file phụ đề: ảnh thứ N hiện trong lúc dòng phụ đề thứ N chạy. Ít ảnh hơn số dòng thì mỗi ảnh trải trên nhiều dòng liền nhau. Không có phụ đề thì mỗi ảnh hiện một số giây cố định.',
 };
 
@@ -52,11 +54,14 @@ export function ToolsPage() {
               ['frames', 'Xuất khung hình'],
               ['lastFrame', 'Khung cuối'],
               ['slideshow', 'Slideshow theo phụ đề'],
+              ['upscale', 'Nâng độ phân giải'],
             ]}
           />
           <div className="hint">{INFO[op]}</div>
           {op === 'slideshow' ? (
             <SlideshowForm onQueued={setBatchId} />
+          ) : op === 'upscale' ? (
+            <UpscaleForm onQueued={setBatchId} />
           ) : (
             <>
           <FileDrop label="Thêm video (.mp4, .mov, .webm)" accept="video/*,.mp4,.mov,.webm" files={files} onChange={setFiles} />
@@ -93,6 +98,78 @@ export function ToolsPage() {
         </div>
         <div className="panel">{batchId ? <JobTable jobs={queue.jobs.filter((j) => j.batchId === batchId)} compact /> : <div className="empty">Kết quả sẽ hiện ở đây.</div>}</div>
       </div>
+    </>
+  );
+}
+
+function UpscaleForm({ onQueued }: { onQueued: (batchId: string) => void }) {
+  const { toast, meta } = useApp();
+  const has = !!meta?.tools?.realesrgan;
+  const models = meta?.tools?.realesrganModels ?? [];
+  const [files, setFiles] = useState<UploadedFile[]>([]);
+  const [engine, setEngine] = useState<'realesrgan' | 'ffmpeg'>(has ? 'realesrgan' : 'ffmpeg');
+  const [scale, setScale] = useState('2');
+  const [model, setModel] = useState(models[0] ?? 'realesrgan-x4plus');
+
+  const run = async () => {
+    try {
+      const r = await api.post<{ batchId: string; jobs: Job[] }>('/api/tools', {
+        op: 'upscale',
+        inputs: files.map((f) => f.path),
+        engine,
+        scale: Number(scale),
+        model: engine === 'realesrgan' ? model : undefined,
+      });
+      onQueued(r.batchId);
+      toast(`Đã thêm ${r.jobs.length} job`);
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+
+  return (
+    <>
+      <FileDrop label="Thêm ảnh hoặc video" accept="image/*,video/*,.mp4,.mov,.webm" files={files} onChange={setFiles} />
+      <Seg
+        value={engine}
+        onChange={setEngine}
+        options={[
+          ['realesrgan', 'Real-ESRGAN (AI)'],
+          ['ffmpeg', 'ffmpeg (nhanh)'],
+        ]}
+      />
+      {engine === 'realesrgan' && !has && (
+        <div className="hint" style={{ color: 'var(--warn)' }}>
+          Chưa thấy Real-ESRGAN trên máy. Tải bản <code>realesrgan-ncnn-vulkan</code> (Windows/macOS/Linux) từ trang Real-ESRGAN trên GitHub, giải nén, rồi chạy studio với biến{' '}
+          <code>REALESRGAN_PATH</code> trỏ tới tệp chạy (thư mục <code>models</code> để cạnh nó). Khởi động lại studio sau khi cài.
+        </div>
+      )}
+      <div className="fields">
+        <label className="field">
+          Hệ số
+          <select value={scale} onChange={(e) => setScale(e.target.value)}>
+            <option value="2">2×</option>
+            <option value="3">3×</option>
+            <option value="4">4×</option>
+          </select>
+        </label>
+        {engine === 'realesrgan' && (
+          <label className="field">
+            Model
+            <select value={model} onChange={(e) => setModel(e.target.value)}>
+              {models.map((m) => (
+                <option key={m} value={m}>
+                  {m === 'realesrgan-x4plus' ? 'Ảnh thật (x4plus)' : m === 'realesrgan-x4plus-anime' ? 'Anime / minh hoạ' : 'Video anime (nhanh)'}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+      {engine === 'realesrgan' && <div className="hint">Video được xử lý từng khung hình: 1 giây video 30 fps là 30 ảnh, có thể mất vài phút.</div>}
+      <button className="btn primary" disabled={!files.length || (engine === 'realesrgan' && !has)} onClick={run}>
+        Nâng độ phân giải
+      </button>
     </>
   );
 }
