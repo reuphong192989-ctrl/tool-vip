@@ -94,7 +94,13 @@ export function FileDrop({
         <div className="files">
           {files.map((f, i) => (
             <div className="f" key={f.path + f.name} title={f.name}>
-              {isVideo(f.path) ? <div className="thumb" style={{ width: 48, height: 48, display: 'grid', placeItems: 'center', fontSize: 18 }}>▶</div> : <img src={fileUrl(f.path)} alt={f.name} />}
+              {isVideo(f.path) || isAudio(f.path) ? (
+                <div className="thumb" style={{ width: 48, height: 48, display: 'grid', placeItems: 'center', fontSize: 18 }}>
+                  {isAudio(f.path) ? '♪' : '▶'}
+                </div>
+              ) : (
+                <img src={fileUrl(f.path)} alt={f.name} />
+              )}
               {tagOf?.(f) && <span className="tag">{tagOf(f)}</span>}
               <button className="x" type="button" onClick={() => onChange(files.filter((_, k) => k !== i))}>
                 ×
@@ -107,7 +113,16 @@ export function FileDrop({
   );
 }
 
+const isAudio = (p: string) => /\.(mp3|wav|m4a|aac|ogg)$/i.test(p);
+
 export function Media({ path, className, controls }: { path: string; className?: string; controls?: boolean }) {
+  if (isAudio(path)) return controls ? <audio src={fileUrl(path)} controls preload="metadata" /> : <div className={className} style={{ display: 'grid', placeItems: 'center' }}>♪</div>;
+  if (!/\.(png|jpe?g|webp|gif|mp4|webm|mov)$/i.test(path))
+    return (
+      <div className={className} style={{ display: 'grid', placeItems: 'center', fontSize: 11, fontWeight: 600 }} title={path.split('/').pop()}>
+        {path.split('.').pop()?.toUpperCase()}
+      </div>
+    );
   return isVideo(path) ? (
     <video src={fileUrl(path)} className={className} controls={controls} muted={!controls} preload="metadata" playsInline />
   ) : (

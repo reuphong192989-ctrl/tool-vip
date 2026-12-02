@@ -6,14 +6,14 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { CharacterLibrary } from './characters.ts';
 import { CATEGORIES, pickLlm, writePrompts, type WriteRequest } from './llm.ts';
-import { composeStory, planStory, type PlanRequest, type RenderRequest } from './story.ts';
+import { composeStory, parseSrt, planStory, type PlanRequest, type RenderRequest } from './story.ts';
 import { composeBatch, type ComposeRequest } from './compose.ts';
 import { maskCredential } from './keypool.ts';
 import { ProviderError } from './types.ts';
 import { modelsFor } from './providers/registry.ts';
 import { JobQueue } from './queue.ts';
 import { dirs, extOf, mimeOf, newId, resolveFile, saveSettings } from './store.ts';
-import type { Job, MediaKind, ModelInfo, ProviderAdapter, Settings } from './types.ts';
+import type { Job, MediaKind, ModelInfo, ProviderAdapter, Settings, SlideshowSpec } from './types.ts';
 
 export interface AppDeps {
   providers: Map<string, ProviderAdapter>;
@@ -211,7 +211,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
       files.map(async (f) => {
         const hash = crypto.createHash('sha1').update(f.buffer).digest('hex').slice(0, 16);
         const ext = path.extname(f.originalname).toLowerCase() || extOf(f.mimetype);
-        if (!/^\.(png|jpe?g|webp|gif|mp4|webm|mov)$/.test(ext)) throw new HttpError(400, `Định dạng không hỗ trợ: ${f.originalname}`);
+        if (!/^\.(png|jpe?g|webp|gif|mp4|webm|mov|mp3|wav|m4a|aac|ogg)$/.test(ext)) throw new HttpError(400, `Định dạng không hỗ trợ: ${f.originalname}`);
         const file = path.join(dirs.uploads, `${hash}${ext}`);
         // Content-addressed: the same picture uploaded twice is stored once.
         if (!fs.existsSync(file)) await fsp.writeFile(file, f.buffer);
@@ -274,6 +274,49 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
         label: body.label ?? 'Công cụ video',
       })),
     );
+    return { batchId, jobs };
+  }
+
+  function submitSlideshow(body: SlideshowSpec & { inputs?: string[]; audio?: string; label?: string; callbackUrl?: string }) {
+    const items = Array.isArray(body.inputs) ? body.inputs : [];
+    if (!items.length) throw new HttpError(400, 'Chưa chọn ảnh hoặc video');
+    if (items.length > 500) throw new HttpError(400, 'Tối đa 500 ảnh');
+    checkFiles([...items, body.audio]);
+    for (const f of items) if (!/^(image|video)\//.test(mimeOf(f))) throw new HttpError(400, `Không phải ảnh/video: ${f}`);
+    if (body.audio && !mimeOf(body.audio).startsWith('audio/')) throw new HttpError(400, `Không phải tệp âm thanh: ${body.audio}`);
+    if (body.srt?.trim() && !parseSrt(body.srt).length) throw new HttpError(400, 'Không đọc được file phụ đề (.srt)');
+    if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
+    const effects = ['none', 'zoomIn', 'zoomOut', 'panLeft', 'panRight', 'mixed'];
+    const spec: SlideshowSpec = {
+      srt: body.srt,
+      secondsPerItem: Number(body.secondsPerItem) || 4,
+      effect: effects.includes(body.effect as string) ? body.effect : 'zoomIn',
+      fade: body.fade === undefined ? 0.3 : Number(body.fade) || 0,
+      aspectRatio: /^\d{1,2}:\d{1,2}$/.test(body.aspectRatio ?? '') ? body.aspectRatio : '16:9',
+      size: body.size === 720 ? 720 : 1080,
+      burnSubtitles: body.burnSubtitles !== false,
+      fontSize: body.fontSize,
+      audioIndex: body.audio ? items.length : undefined,
+    };
+    const batchId = `${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${newId(4)}`;
+    const jobs = queue.addBatch([
+      {
+        provider: 'local',
+        model: 'slideshow',
+        kind: 'tool' as MediaKind,
+        tool: { op: 'slideshow', slideshow: spec },
+        prompt: `Slideshow ${items.length} ảnh${spec.srt?.trim() ? ' theo phụ đề' : ''}`,
+        params: {},
+        refs: [],
+        inputs: body.audio ? [...items, body.audio] : items,
+        deps: [],
+        characters: [],
+        batchId,
+        index: 0,
+        label: body.label ?? 'Slideshow',
+        callbackUrl: body.callbackUrl,
+      },
+    ]);
     return { batchId, jobs };
   }
 
@@ -348,6 +391,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
 
   ui.post('/batches', wrap((req, res) => res.status(201).json(submit(req.body))));
   ui.post('/tools', wrap((req, res) => res.status(201).json(submitTool(req.body))));
+  ui.post('/slideshow', wrap((req, res) => res.status(201).json(submitSlideshow(req.body ?? {}))));
   ui.post('/queue/:action', (req, res) => {
     const a = req.params.action;
     if (a === 'run') queue.run();
@@ -487,6 +531,13 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     }),
   );
   v1.post('/tools', wrap((req, res) => res.status(201).json(submitTool(req.body))));
+  v1.post(
+    '/slideshow',
+    wrap((req, res) => {
+      const r = submitSlideshow(req.body ?? {});
+      res.status(201).json({ batchId: r.batchId, statusUrl: `/api/v1/batches/${r.batchId}`, jobs: r.jobs.map((j) => publicJob(j)) });
+    }),
+  );
   v1.get('/batches/:id', (req, res) => {
     const jobs = queue.list({ batchId: req.params.id });
     if (!jobs.length) return fail(res, 404, 'không thấy lô');

@@ -27,8 +27,25 @@ export interface GenParams {
   extra?: Record<string, unknown>;
 }
 
+export interface SlideshowSpec {
+  /** Subtitle file text. Empty: every picture stays `secondsPerItem`. */
+  srt?: string;
+  secondsPerItem?: number;
+  effect?: 'none' | 'zoomIn' | 'zoomOut' | 'panLeft' | 'panRight' | 'mixed';
+  /** Fade through black between pictures, seconds (0 = hard cut). */
+  fade?: number;
+  aspectRatio?: string;
+  /** Output height in pixels for landscape (width for portrait): 720 or 1080. */
+  size?: number;
+  burnSubtitles?: boolean;
+  fontSize?: number;
+  /** Index in inputs of the audio track (voice-over / music), if any. */
+  audioIndex?: number;
+}
+
 export interface ToolSpec {
-  op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'subtitles';
+  op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'subtitles' | 'slideshow';
+  slideshow?: SlideshowSpec;
   /** slice: segment length in seconds. frames: one frame every N seconds. */
   everySeconds?: number;
   /** subtitles: one line per clip, shown for that clip's real duration. */

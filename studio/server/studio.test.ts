@@ -570,3 +570,83 @@ test('HTTP: story plan and render endpoints', async () => {
     await queue.close();
   }
 });
+
+// ---------- slideshow ----------
+
+test('slideshow timeline: pictures follow cues, gaps stay on the previous picture', async () => {
+  const { slideTimeline, frameSize } = await import('./providers/local.ts');
+  const cues = [
+    { start: 1, end: 3, text: 'a' },
+    { start: 4, end: 6, text: 'b' },
+    { start: 6, end: 9, text: 'c' },
+    { start: 9, end: 10, text: 'd' },
+  ];
+  assert.deepEqual(slideTimeline(4, cues, 4), [
+    { item: 0, start: 0, end: 4 },
+    { item: 1, start: 4, end: 6 },
+    { item: 2, start: 6, end: 9 },
+    { item: 3, start: 9, end: 10.5 },
+  ]);
+  // two pictures over four cues: each picture covers two cues, merged into one segment
+  assert.deepEqual(slideTimeline(2, cues, 4), [
+    { item: 0, start: 0, end: 6 },
+    { item: 1, start: 6, end: 10.5 },
+  ]);
+  assert.deepEqual(slideTimeline(2, [], 3), [
+    { item: 0, start: 0, end: 3 },
+    { item: 1, start: 3, end: 6 },
+  ]);
+  assert.deepEqual(frameSize('9:16', 720), { W: 720, H: 1280 });
+  assert.deepEqual(frameSize('16:9', 1080), { W: 1920, H: 1080 });
+  assert.deepEqual(frameSize('1:1', 720), { W: 720, H: 720 });
+});
+
+test('HTTP: slideshow from pictures, a subtitle file and a voice-over', { skip: !hasFfmpeg && 'ffmpeg missing' }, async () => {
+  const { providers, settings, queue, chars } = await setup();
+  const { probe, run } = await import('./providers/local.ts');
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const h = { 'Content-Type': 'application/json', 'X-API-Key': settings.apiKey };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'slides-'));
+  try {
+    const files: { name: string; data: string }[] = [];
+    for (const [i, color] of ['red', 'blue', 'green'].entries()) {
+      const f = path.join(tmp, `${i + 1}.png`);
+      await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=c=${color}:s=400x300`, '-frames:v', '1', f]);
+      files.push({ name: `${i + 1}.png`, data: fs.readFileSync(f).toString('base64') });
+    }
+    const wav = path.join(tmp, 'voice.wav');
+    await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', wav]);
+    files.push({ name: 'voice.wav', data: fs.readFileSync(wav).toString('base64') });
+    const up = (await (await fetch(`${base}/uploads`, { method: 'POST', headers: h, body: JSON.stringify({ files }) })).json()) as { path: string }[];
+    const srt = '1\n00:00:00,500 --> 00:00:01,500\nMột\n\n2\n00:00:01,500 --> 00:00:02,500\nHai\n\n3\n00:00:02,500 --> 00:00:03,500\nBa\n';
+    let r = await fetch(`${base}/slideshow`, {
+      method: 'POST',
+      headers: h,
+      body: JSON.stringify({ inputs: up.slice(0, 3).map((u) => u.path), audio: up[3].path, srt, effect: 'mixed', aspectRatio: '9:16', size: 720, fontSize: 16 }),
+    });
+    assert.equal(r.status, 201);
+    const { batchId } = (await r.json()) as { batchId: string };
+    await waitBatch(queue, batchId, 60_000);
+    const job = queue.list({ batchId })[0];
+    assert.equal(job.status, 'done', job.error);
+    const [video, srtFile] = job.outputs.map((o) => resolveFile(o, settings.outputDir));
+    const meta = await probe(video);
+    assert.equal(meta.width, 720);
+    assert.equal(meta.height, 1280);
+    assert.ok(Math.abs(meta.duration - 4) < 0.15, `duration ${meta.duration}`);
+    assert.ok(meta.hasAudio);
+    assert.match(fs.readFileSync(srtFile, 'utf8'), /00:00:02,500 --> 00:00:03,500\nBa/);
+    // bad input is refused before queueing
+    r = await fetch(`${base}/slideshow`, { method: 'POST', headers: h, body: JSON.stringify({ inputs: [up[3].path] }) });
+    assert.equal(r.status, 400);
+    r = await fetch(`${base}/slideshow`, { method: 'POST', headers: h, body: JSON.stringify({ inputs: [up[0].path], srt: 'nonsense' }) });
+    assert.equal(r.status, 400);
+  } finally {
+    server.close();
+    await queue.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

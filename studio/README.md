@@ -40,6 +40,7 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
 - **Nhân vật**: gõ `@tên` trong prompt, studio gắn ảnh tham chiếu và bản mô tả cố định (thêm giọng nói cho video).
 - **Hàng đợi**: Chạy / Tạm dừng / Dừng, chạy lại, hủy, đưa job đã chọn **lên đầu / xuống cuối** (bộ lọc *Chờ* hiện đúng thứ tự sẽ chạy), xem nhật ký từng job, cập nhật trực tiếp qua SSE. Khởi động lại không mất việc.
 - **Công cụ video (ffmpeg)**: ghép (tự căn kích thước, chèn tiếng im lặng), chia đoạn, xuất khung hình, lấy khung cuối.
+- **Slideshow theo phụ đề**: ảnh (hoặc clip ngắn) + file `.srt` + lời đọc/nhạc tuỳ chọn → video. Ảnh thứ N hiện trong lúc dòng phụ đề thứ N chạy (khoảng lặng giữa hai dòng giữ ảnh trước); ít ảnh hơn số dòng thì mỗi ảnh trải đều trên nhiều dòng. Hiệu ứng zoom/lia (Ken Burns) hoặc xen kẽ, mờ dần giữa ảnh, 16:9 / 9:16 / 1:1 / 4:5, 720p hoặc 1080p, chèn phụ đề. Không có phụ đề thì mỗi ảnh hiện N giây.
 - **Webhook API** cho n8n, Make, Zapier, script, AI agent, có callback chủ động.
 
 ## Khác gì so với G-Labs Studio
@@ -78,6 +79,7 @@ Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <ke
 | `GET` | `/api/v1/jobs/:id` | Một job |
 | `POST` | `/api/v1/jobs/:id/cancel`, `/retry` | |
 | `POST` | `/api/v1/uploads` | multipart `files`, hoặc JSON `{ "files": [{ "name", "data": "<base64>" }] }`, trả về `path` để dùng làm ảnh tham chiếu |
+| `POST` | `/api/v1/slideshow` | `{ "inputs": [ảnh…], "audio", "srt", "effect": "mixed\|zoomIn\|zoomOut\|panLeft\|panRight\|none", "fade": 0.3, "aspectRatio": "9:16", "size": 1080, "burnSubtitles": true, "fontSize": 18, "secondsPerItem": 4 }` |
 | `POST` | `/api/v1/tools` | `{ "op": "concat|slice|frames|lastFrame", "inputs": [...], "everySeconds" }` |
 | `GET/POST` | `/api/v1/characters` | |
 | `POST` | `/api/v1/prompts/write` | Trợ lý viết prompt, xem bên dưới |
@@ -182,6 +184,6 @@ Callback gửi `{"event":"job.finished","job":{…}}` cho từng job và `{"even
 ## Chưa làm
 
 - Nâng cấp ảnh bằng Real-ESRGAN.
-- Timeline chỉnh sửa video, slideshow theo phụ đề, nhạc nền và lồng tiếng cho Story Machine.
+- Timeline chỉnh sửa video; nhạc nền và lồng tiếng cho Story Machine.
 - Đóng gói thành app desktop (Electron/Tauri): cấu trúc server + giao diện web đã sẵn để bọc.
 - Các adapter Gemini/OpenAI/xAI viết theo SDK và tài liệu chính thức nhưng **chưa chạy thử với key thật**; luồng đầu-cuối đã kiểm bằng provider thử nghiệm.
