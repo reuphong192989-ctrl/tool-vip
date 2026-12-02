@@ -174,3 +174,35 @@ export function countPrompts(text: string, csv: boolean) {
   if (csv) return Math.max(0, text.split(/\r?\n/).filter((l) => l.trim()).length - (/^\s*"?prompt"?\s*[,\t]/i.test(text) ? 1 : 0));
   return text.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('#') && !l.trim().startsWith('//')).length;
 }
+
+export interface BridgeSite {
+  connected: boolean;
+  lastSeen: number;
+  version?: string;
+  state: string;
+  message?: string;
+  waiting: number;
+  working: number;
+}
+export type BridgeStatus = Record<'flow' | 'meta', BridgeSite>;
+export const BRIDGE_SITES = { flow: { name: 'Google Flow', provider: 'flow-web', url: 'https://labs.google/fx/tools/flow' }, meta: { name: 'Meta AI', provider: 'meta-web', url: 'https://www.meta.ai/' } } as const;
+
+/** Status of the Chrome extension tabs for Google Flow / Meta AI (refreshed every few seconds). */
+export function useBridge(): BridgeStatus | null {
+  const [s, setS] = useState<BridgeStatus | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const tick = () =>
+      api
+        .get<BridgeStatus>('/api/bridge/status')
+        .then((v) => alive && setS(v))
+        .catch(() => {});
+    tick();
+    const h = setInterval(tick, 4000);
+    return () => {
+      alive = false;
+      clearInterval(h);
+    };
+  }, []);
+  return s;
+}

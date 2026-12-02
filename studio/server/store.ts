@@ -77,6 +77,8 @@ export function loadSettings(providerIds: string[]): Settings {
   for (const id of providerIds) {
     settings.providers[id] = defaultProviderSettings({
       ...(id === 'local' ? { concurrency: 2, perCredential: 2, startGapMs: 0, maxAttempts: 1 } : {}),
+      // One tab per site, a pause between prompts you can change, one retry.
+      ...(id === 'flow-web' || id === 'meta-web' ? { concurrency: 1, perCredential: 1, startGapMs: 5000, maxAttempts: 2 } : {}),
       ...(id === 'mock' ? { concurrency: 4, perCredential: 4, startGapMs: 0, maxAttempts: 3 } : {}),
       ...s.providers?.[id],
     });

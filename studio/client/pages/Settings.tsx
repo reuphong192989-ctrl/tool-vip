@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api.ts';
+import { api, BRIDGE_SITES, useBridge } from '../api.ts';
 import { useApp } from '../App.tsx';
 import { Seg } from '../components.tsx';
 import { getTheme, lang, setLang, setTheme, t, type Theme } from '../i18n.ts';
@@ -27,6 +27,23 @@ const HELP: Record<string, string> = {
   openai: t('API key OpenAI (platform.openai.com). Mỗi dòng một key.'),
   xai: t('API key xAI (console.x.ai). Mỗi dòng một key.'),
 };
+
+function BridgeInfo({ site }: { site: 'flow' | 'meta' }) {
+  const b = useBridge()?.[site];
+  const info = BRIDGE_SITES[site];
+  return (
+    <div className="stack" style={{ gap: 4 }}>
+      <div className="hint">
+        {t('Chạy bằng tài khoản {name} của bạn trong Chrome, qua tiện ích VIP Studio (thư mục studio/extension). Mở {url}, đăng nhập, bấm Chạy trên bảng VIP Studio ở góc trang. Gặp CAPTCHA hoặc báo giới hạn, tiện ích dừng và chờ bạn.', { name: info.name, url: info.url })}
+      </div>
+      <div className="cred">
+        <span className={`dot ${b?.connected && b.state !== 'blocked' ? 'on' : ''}`} />
+        {!b ? t('Đang kiểm tra…') : !b.connected ? t('Chưa có tab Chrome nào đang chạy') : b.state === 'blocked' ? t('Đang dừng chờ bạn: {message}', { message: b.message ?? '' }) : t('Tab Chrome đang chạy (tiện ích {version})', { version: b.version ?? '?' })}
+        {b && (b.waiting > 0 || b.working > 0) && <span className="hint">{t('{waiting} chờ · {working} đang làm', { waiting: b.waiting, working: b.working })}</span>}
+      </div>
+    </div>
+  );
+}
 
 function ProviderCard({ id, label, needsCredential, s, onSaved }: { id: string; label: string; needsCredential: boolean; s: ProviderSettingsView; onSaved: (v: SettingsView) => void }) {
   const { toast, queue, refreshMeta } = useApp();
@@ -84,6 +101,7 @@ function ProviderCard({ id, label, needsCredential, s, onSaved }: { id: string; 
           <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {t('Bật')}
         </label>
       </div>
+      {(id === 'flow-web' || id === 'meta-web') && <BridgeInfo site={id === 'flow-web' ? 'flow' : 'meta'} />}
       {needsCredential && (
         <>
           <div className="hint">{HELP[id] ?? t('Thông tin xác thực cho adapter này, mỗi dòng một giá trị. Hàng đợi tự xoay vòng giữa các giá trị.')}</div>

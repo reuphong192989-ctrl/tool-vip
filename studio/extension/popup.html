@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>VIP Studio</title>
+<style>
+  body{font:13px system-ui,sans-serif;margin:0;padding:14px;width:300px;background:#17171f;color:#ececf2}
+  h1{font-size:14px;display:flex;align-items:center;gap:8px;margin:0 0 12px}
+  h1 img{width:20px;height:20px}
+  label{display:block;margin:10px 0 4px;color:#c8c8d4}
+  input{box-sizing:border-box;width:100%;font:inherit;padding:6px 8px;border-radius:7px;border:1px solid #3a3a48;background:#23232e;color:#ececf2}
+  .r{display:flex;gap:6px;margin-top:12px}
+  button{font:inherit;border:1px solid #3a3a48;background:#23232e;color:#ececf2;border-radius:7px;padding:6px 10px;cursor:pointer}
+  button.pri{background:#6d5efc;border-color:#6d5efc}
+  #out{margin-top:12px;line-height:1.45;white-space:pre-line;color:#c8c8d4}
+  .bad{color:#ff9a9a}.ok{color:#8fe3a8}
+  p.n{color:#9a9aab;font-size:12px;margin:12px 0 0;line-height:1.4}
+</style>
+</head>
+<body>
+  <h1><img src="icons/32.png" alt="">VIP Studio cho Flow và Meta</h1>
+  <label for="url">Địa chỉ VIP Studio</label>
+  <input id="url" type="text" placeholder="http://127.0.0.1:8787">
+  <label for="key">API key (Cài đặt › API key trong VIP Studio)</label>
+  <input id="key" type="password" autocomplete="off">
+  <div class="r"><button class="pri" id="save">Lưu</button><button id="test">Kiểm tra kết nối</button></div>
+  <div id="out"></div>
+  <p class="n">Mở labs.google/fx hoặc meta.ai, đăng nhập, rồi bấm <b>Chạy</b> trên bảng VIP Studio ở góc trang. Gặp CAPTCHA hay báo giới hạn, tiện ích sẽ dừng và chờ bạn.</p>
+  <script src="popup.js"></script>
+</body>
+</html>

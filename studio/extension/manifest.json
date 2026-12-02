@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "VIP Studio cho Flow và Meta",
+  "short_name": "VIP Studio",
+  "version": "0.1.0",
+  "description": "Chạy danh sách prompt của VIP Studio trên tab Google Flow / Meta AI bạn đang mở và gửi kết quả về studio trên máy.",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://labs.google/*",
+    "https://meta.ai/*",
+    "https://www.meta.ai/*",
+    "https://*.fbcdn.net/*",
+    "https://*.googleusercontent.com/*",
+    "https://storage.googleapis.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://labs.google/fx/*",
+        "https://meta.ai/*",
+        "https://www.meta.ai/*"
+      ],
+      "js": [
+        "sites.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/32.png"
+      ],
+      "matches": [
+        "https://labs.google/*",
+        "https://meta.ai/*",
+        "https://www.meta.ai/*"
+      ]
+    }
+  ]
+}

@@ -21,12 +21,13 @@ app.on('second-instance', () => {
   }
 });
 
-function freePort() {
+/** Prefers 8787 (the address the Chrome extension uses by default), else any free port. */
+function freePort(want = 8787) {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
     s.unref();
-    s.on('error', reject);
-    s.listen(0, '127.0.0.1', () => {
+    s.on('error', (e) => (want ? freePort(0).then(resolve, reject) : reject(e)));
+    s.listen(want, '127.0.0.1', () => {
       const { port } = s.address();
       s.close(() => resolve(port));
     });

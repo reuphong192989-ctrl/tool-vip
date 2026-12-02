@@ -1,0 +1,439 @@
+/**
+ * Runs inside the Google Flow / Meta AI tab you opened and signed in to. When you press "Chạy" on the panel it
+ * takes prompts from VIP Studio one at a time: types the prompt (and attaches the reference image), clicks the
+ * page's generate button, waits for the new image/video, and sends it back to the studio.
+ *
+ * It works in the visible tab only, at the pace set in the studio (Cài đặt › Giãn cách). When the page shows a
+ * CAPTCHA or a usage-limit message it stops and asks you to deal with it, then waits for "Tiếp tục".
+ */
+(() => {
+  const site = Object.values(globalThis.VS_SITES).find((s) => s.match.test(location.href));
+  if (!site || window.__vsLoaded) return;
+  window.__vsLoaded = true;
+  const TEXT = globalThis.VS_TEXT;
+  const KEY = `teach.${site.id}`;
+  const RUN = `run.${site.id}`;
+
+  let running = false;
+  let busy = false;
+  let blocked = null; // { message, resolve }
+  let taught = {};
+  let statusText = 'Đang chờ';
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const bg = (type, data = {}) =>
+    new Promise((resolve, reject) =>
+      chrome.runtime.sendMessage({ type, ...data }, (r) => {
+        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+        if (!r?.ok) return reject(new Error(r?.error || 'Lỗi tiện ích'));
+        resolve(r.data);
+      }),
+    );
+
+  class Stop extends Error {}
+  class Fail extends Error {
+    constructor(kind, message) {
+      super(message);
+      this.kind = kind;
+    }
+  }
+
+  // ---------------- page panel (shadow DOM so the site's styles do not leak in) ----------------
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483647;';
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = `
+    <style>
+      .p{font:13px system-ui,sans-serif;background:#17171f;color:#ececf2;border-radius:12px;padding:10px 12px;box-shadow:0 6px 24px rgba(0,0,0,.35);width:290px}
+      .h{display:flex;align-items:center;gap:8px;font-weight:600}
+      .h img{width:18px;height:18px}.h .sp{flex:1}
+      .s{margin:8px 0;color:#c8c8d4;line-height:1.4;word-break:break-word}
+      .s.warn{color:#ffd27a}
+      .r{display:flex;gap:6px;flex-wrap:wrap}
+      button{font:inherit;border:1px solid #3a3a48;background:#23232e;color:#ececf2;border-radius:7px;padding:5px 10px;cursor:pointer}
+      button.pri{background:#6d5efc;border-color:#6d5efc}
+      button.x{border:0;background:none;padding:0 4px;color:#9a9aab}
+      .min .s,.min .r{display:none}
+    </style>
+    <div class="p">
+      <div class="h"><img src="${chrome.runtime.getURL('icons/32.png')}" alt=""><span class="sp">VIP Studio · ${site.name}</span><button class="x" id="min" title="Thu gọn">–</button></div>
+      <div class="s" id="st"></div>
+      <div class="r"><button class="pri" id="run">Chạy</button><button id="cont" hidden>Tiếp tục</button><button id="teach">Dạy vị trí</button></div>
+    </div>`;
+  document.documentElement.appendChild(host);
+  const $ = (id) => root.getElementById(id);
+  const status = (text, warn = false) => {
+    statusText = text;
+    $('st').textContent = text;
+    $('st').className = warn ? 's warn' : 's';
+  };
+  const paint = () => {
+    $('run').textContent = running ? 'Dừng' : 'Chạy';
+    $('run').className = running ? '' : 'pri';
+    $('cont').hidden = !blocked;
+  };
+  $('min').onclick = () => root.querySelector('.p').classList.toggle('min');
+  $('run').onclick = () => {
+    running = !running;
+    chrome.storage.local.set({ [RUN]: running });
+    status(running ? 'Đang nhận việc từ VIP Studio…' : busy ? 'Sẽ dừng sau việc đang làm' : 'Đã dừng');
+    paint();
+    if (running) void loop();
+  };
+  $('cont').onclick = () => {
+    const b = blocked;
+    blocked = null;
+    paint();
+    b?.resolve();
+  };
+  $('teach').onclick = () => void teach();
+
+  // ---------------- finding things on the page ----------------
+  const visible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    const st = getComputedStyle(el);
+    return r.width > 4 && r.height > 4 && st.visibility !== 'hidden' && st.display !== 'none';
+  };
+  const ours = (el) => host.contains(el) || el === host;
+  const pick = (sel) => {
+    try {
+      const el = sel && document.querySelector(sel);
+      return el && visible(el) ? el : null;
+    } catch {
+      return null;
+    }
+  };
+
+  function promptBox() {
+    const t = pick(taught.input);
+    if (t) return t;
+    const list = [...document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"], input[type="text"]')].filter((el) => visible(el) && !ours(el) && !el.disabled && !el.readOnly);
+    const area = (el) => el.getBoundingClientRect().width * Math.max(24, el.getBoundingClientRect().height);
+    return list.sort((a, b) => area(b) - area(a))[0] || null;
+  }
+
+  const labelOf = (b) => `${b.getAttribute('aria-label') || ''} ${b.title || ''} ${b.innerText || ''}`.trim();
+  function generateButton(input) {
+    const t = pick(taught.button);
+    if (t) return t;
+    const ir = input.getBoundingClientRect();
+    const dist = (b) => {
+      const r = b.getBoundingClientRect();
+      return Math.hypot(r.left + r.width / 2 - (ir.right - 20), r.top + r.height / 2 - (ir.top + ir.height / 2));
+    };
+    const buttons = [...document.querySelectorAll('button, [role="button"], input[type="submit"]')].filter((b) => visible(b) && !ours(b));
+    const named = buttons.filter((b) => site.button.test(labelOf(b)) || site.button.test(labelOf(b).split(/\s+/)[0]));
+    const form = input.closest('form');
+    const submit = form && [...form.querySelectorAll('button[type="submit"], input[type="submit"]')].find(visible);
+    return named.sort((a, b) => dist(a) - dist(b))[0] || submit || null;
+  }
+
+  const urlOf = (el) => (el.tagName === 'VIDEO' ? el.currentSrc || el.src || el.querySelector('source')?.src || '' : el.currentSrc || el.src || '');
+  function results(kind) {
+    const scope = pick(taught.results) || document;
+    const tag = kind === 'video' ? 'video' : 'img';
+    return [...scope.querySelectorAll(tag)].filter((el) => {
+      if (ours(el) || !visible(el) || !urlOf(el)) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 120 || r.height < 120) return false;
+      return kind === 'video' ? true : el.complete && el.naturalWidth >= 256;
+    });
+  }
+
+  // ---------------- watching what the page says ----------------
+  let said = [];
+  const observer = new MutationObserver((muts) => {
+    for (const m of muts)
+      for (const n of m.addedNodes) {
+        if (ours(n)) continue;
+        const t = (n.nodeType === 3 ? n.textContent : n.innerText || '')?.trim();
+        if (t && t.length < 400) said.push(t);
+      }
+    if (said.length > 200) said = said.slice(-200);
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: false });
+
+  function captchaOnPage() {
+    const frame = [...document.querySelectorAll('iframe')].find((f) => visible(f) && /recaptcha|hcaptcha|challenges\.cloudflare|captcha/i.test(`${f.src} ${f.title}`));
+    if (frame) return 'Trang đang hiện CAPTCHA';
+    const line = said.find((t) => TEXT.captcha.test(t));
+    return line ? `Trang yêu cầu xác minh: "${line.slice(0, 120)}"` : null;
+  }
+
+  /** Stops, tells you what the page shows, and waits until you press "Tiếp tục". Keeps the task alive meanwhile. */
+  async function waitForUser(task, message) {
+    status(`Đã dừng: ${message}. Hãy tự xử lý trên trang rồi bấm Tiếp tục.`, true);
+    const done = new Promise((resolve) => (blocked = { message, resolve }));
+    paint();
+    let over = false;
+    void done.then(() => (over = true));
+    while (!over) {
+      if (task) await beat(task, message, undefined, 'blocked');
+      await Promise.race([done, sleep(30_000)]);
+    }
+    said = [];
+    status('Tiếp tục…');
+  }
+
+  async function beat(task, message, progress, state = 'working') {
+    let r;
+    try {
+      r = await bg('heartbeat', { id: task.id, state, message, progress });
+    } catch {
+      return; // studio briefly unreachable: keep going
+    }
+    if (r && r.alive === false) throw new Stop('Việc đã bị hủy trong VIP Studio');
+  }
+
+  // ---------------- one task ----------------
+  function b64ToFile(f) {
+    const bin = atob(f.data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], f.name || 'anh.png', { type: f.mimeType });
+  }
+
+  async function attach(files) {
+    const input = pick(taught.file) || [...document.querySelectorAll('input[type="file"]')].find((i) => !ours(i) && (!i.accept || /image/.test(i.accept)));
+    if (!input) throw new Fail('invalid', `Không thấy chỗ tải ảnh trên ${site.name}. Bỏ ảnh tham chiếu/khung đầu, hoặc mở sẵn khung tải ảnh của trang rồi chạy lại.`);
+    const dt = new DataTransfer();
+    for (const f of input.multiple ? files : files.slice(0, 1)) dt.items.add(b64ToFile(f));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await sleep(4000);
+  }
+
+  async function type(el, text) {
+    el.focus();
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, text);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      document.execCommand('selectAll', false);
+      document.execCommand('insertText', false, text);
+      if (!(el.innerText || '').includes(text.slice(0, 20))) {
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+      }
+    }
+    await sleep(600);
+  }
+
+  async function press(input) {
+    for (let i = 0; i < 20; i++) {
+      const b = generateButton(input);
+      if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+        b.click();
+        return;
+      }
+      await sleep(500);
+    }
+    // No usable button: send Enter in the prompt box, as a person would.
+    input.focus();
+    for (const t of ['keydown', 'keypress', 'keyup']) input.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+  }
+
+  async function collect(el, kind) {
+    const url = urlOf(el);
+    const mimeType = kind === 'video' ? 'video/mp4' : 'image/png';
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(String(r.status));
+      const blob = await r.blob();
+      const data = await new Promise((res, rej) => {
+        const fr = new FileReader();
+        fr.onload = () => res(String(fr.result).split(',')[1]);
+        fr.onerror = rej;
+        fr.readAsDataURL(blob);
+      });
+      return { data, mimeType: blob.type || mimeType, kind };
+    } catch {
+      if (/^(blob|data):/.test(url)) throw new Fail('transient', 'Không đọc được tệp kết quả trên trang');
+      return { url, mimeType, kind }; // the extension's background downloads it
+    }
+  }
+
+  async function runTask(task) {
+    const kind = task.kind === 'video' ? 'video' : 'image';
+    const label = task.prompt.length > 60 ? `${task.prompt.slice(0, 60)}…` : task.prompt;
+    status(`Đang làm: ${label}`);
+    said = [];
+    const cap = captchaOnPage();
+    if (cap) await waitForUser(task, cap);
+
+    const input = promptBox();
+    if (!input) throw new Fail('invalid', `Không tìm thấy ô nhập prompt trên ${site.name}. Bấm "Dạy vị trí" trên bảng VIP Studio để chỉ cho tiện ích.`);
+    const files = [...(task.firstFrame ? [task.firstFrame] : []), ...(task.refs || [])];
+    if (files.length) {
+      status(`Đang tải ${files.length} ảnh lên trang…`);
+      await attach(files);
+    }
+    await type(input, task.prompt);
+    await beat(task, 'Đã nhập prompt', 0.05);
+    const before = new Set(results(kind).map(urlOf));
+    said = [];
+    await press(input);
+    await beat(task, 'Đã bấm tạo, đang chờ kết quả', 0.1);
+
+    const start = Date.now();
+    let seen = [];
+    let stableSince = 0;
+    let lastBeat = 0;
+    while (true) {
+      await sleep(2000);
+      const cap2 = captchaOnPage();
+      if (cap2) await waitForUser(task, cap2);
+      const limit = said.find((t) => TEXT.limit.test(t));
+      if (limit) {
+        await waitForUser(task, `Trang báo giới hạn: "${limit.slice(0, 120)}"`);
+        throw new Fail('rate_limit', `${site.name} báo giới hạn lượt tạo`);
+      }
+      const refused = said.find((t) => TEXT.policy.test(t));
+      const fresh = results(kind).filter((el) => !before.has(urlOf(el)));
+      if (refused && !fresh.length) throw new Fail('policy', `${site.name} từ chối prompt: "${refused.slice(0, 160)}"`);
+      const urls = [...new Set(fresh.map(urlOf))];
+      if (urls.join('|') !== seen.join('|')) {
+        seen = urls;
+        stableSince = Date.now();
+      }
+      const waited = Date.now() - start;
+      if (Date.now() - lastBeat > 10_000) {
+        lastBeat = Date.now();
+        await beat(task, seen.length ? `Đã thấy ${seen.length} kết quả, chờ trang tạo xong` : `Đang chờ ${site.name} tạo (${Math.round(waited / 1000)} giây)`, Math.min(0.9, 0.1 + (0.8 * waited) / site.expect[kind]));
+      }
+      if (seen.length && Date.now() - stableSince > (kind === 'video' ? 12_000 : 6_000)) break;
+      if (waited > site.timeout[kind]) throw new Fail('transient', `Quá ${Math.round(site.timeout[kind] / 60_000)} phút chưa thấy kết quả mới trên trang`);
+      if (!running && !seen.length && waited > 5000) status('Sẽ dừng sau việc đang làm');
+    }
+    status(`Đang gửi ${seen.length} kết quả về VIP Studio…`);
+    const els = results(kind).filter((el) => seen.includes(urlOf(el)));
+    const unique = [...new Map(els.map((el) => [urlOf(el), el])).values()];
+    const items = [];
+    for (const el of unique) items.push(await collect(el, kind));
+    await bg('result', { id: task.id, items });
+    status(`Xong: ${label}`);
+  }
+
+  async function loop() {
+    while (running) {
+      if (busy) return;
+      let task = null;
+      try {
+        const r = await bg('poll', { site: site.id, state: blocked ? 'blocked' : 'idle' });
+        task = r.task;
+        if (!task && !/^Xong|^Đã dừng/.test(statusText)) status('Đang chờ việc từ VIP Studio…');
+      } catch (e) {
+        status(e.message, true);
+        await sleep(8000);
+        continue;
+      }
+      if (!task) {
+        await sleep(3000);
+        continue;
+      }
+      busy = true;
+      try {
+        await runTask(task);
+      } catch (e) {
+        if (e instanceof Stop) status(e.message, true);
+        else {
+          const kind = e instanceof Fail ? e.kind : 'transient';
+          status(`Lỗi: ${e.message}`, true);
+          await bg('fail', { id: task.id, kind, message: e.message }).catch(() => {});
+        }
+      } finally {
+        busy = false;
+      }
+      await sleep(1500);
+    }
+    if (!busy) status('Đã dừng');
+    paint();
+  }
+
+  // ---------------- teaching: click the elements once ----------------
+  function selectorFor(el) {
+    const esc = (v) => CSS.escape(v);
+    const unique = (s) => {
+      try {
+        return document.querySelectorAll(s).length === 1;
+      } catch {
+        return false;
+      }
+    };
+    if (el.id && !/\d{3,}|:/.test(el.id) && unique(`#${esc(el.id)}`)) return `#${esc(el.id)}`;
+    for (const a of ['data-testid', 'aria-label', 'placeholder', 'name', 'data-placeholder']) {
+      const v = el.getAttribute(a);
+      if (v) {
+        const s = `${el.tagName.toLowerCase()}[${a}="${v.replace(/"/g, '\\"')}"]`;
+        if (unique(s)) return s;
+      }
+    }
+    const parts = [];
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      const same = n.parentElement ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName) : [];
+      parts.unshift(same.length > 1 ? `${n.tagName.toLowerCase()}:nth-of-type(${same.indexOf(n) + 1})` : n.tagName.toLowerCase());
+    }
+    return `body > ${parts.join(' > ')}`;
+  }
+
+  function clickOnce(message, optional) {
+    return new Promise((resolve) => {
+      status(`${message}${optional ? ' (Esc để bỏ qua)' : ''}`, true);
+      const mark = document.createElement('div');
+      mark.style.cssText = 'position:fixed;pointer-events:none;border:2px solid #6d5efc;background:rgba(109,94,252,.12);border-radius:6px;z-index:2147483646;';
+      document.documentElement.appendChild(mark);
+      const over = (e) => {
+        if (ours(e.target)) return;
+        const r = e.target.getBoundingClientRect();
+        Object.assign(mark.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      };
+      const done = (value) => {
+        document.removeEventListener('mouseover', over, true);
+        document.removeEventListener('click', click, true);
+        document.removeEventListener('keydown', key, true);
+        mark.remove();
+        resolve(value);
+      };
+      const click = (e) => {
+        if (ours(e.target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const el = e.target.closest('button, [role="button"], textarea, [contenteditable="true"], [role="textbox"], input') || e.target;
+        done(selectorFor(el));
+      };
+      const key = (e) => {
+        if (e.key === 'Escape') done(optional ? '' : null);
+      };
+      document.addEventListener('mouseover', over, true);
+      document.addEventListener('click', click, true);
+      document.addEventListener('keydown', key, true);
+    });
+  }
+
+  async function teach() {
+    if (busy) return status('Đang làm một việc, dừng xong rồi dạy lại', true);
+    const input = await clickOnce('Bấm vào ô nhập prompt', false);
+    if (input === null) return status('Đã huỷ dạy vị trí');
+    const button = await clickOnce('Bấm vào nút tạo / gửi', false);
+    if (button === null) return status('Đã huỷ dạy vị trí');
+    const results = await clickOnce('Bấm vào vùng hiện ảnh/video kết quả', true);
+    taught = { input, button, results: results || undefined };
+    await chrome.storage.local.set({ [KEY]: taught });
+    status('Đã lưu vị trí. Bấm Chạy để bắt đầu.');
+  }
+
+  chrome.storage.local.get([KEY, RUN]).then((s) => {
+    taught = s[KEY] || {};
+    status(Object.keys(taught).length ? 'Sẵn sàng (dùng vị trí đã dạy)' : 'Sẵn sàng. Bấm Chạy để nhận prompt từ VIP Studio.');
+    if (s[RUN]) {
+      running = true;
+      paint();
+      void loop();
+    }
+  });
+  paint();
+})();

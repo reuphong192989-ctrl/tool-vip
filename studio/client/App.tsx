@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from 'react';
-import { useMeta, useQueue, type Meta } from './api.ts';
+import { BRIDGE_SITES, useBridge, useMeta, useQueue, type Meta } from './api.ts';
 import { GeneratePage } from './pages/Generate.tsx';
 import { StoryPage } from './pages/Story.tsx';
 import { QueuePage } from './pages/Queue.tsx';
@@ -36,6 +36,27 @@ interface Ctx {
 
 const AppCtx = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => useContext(AppCtx);
+
+/** Tells you when Flow / Meta jobs wait for a Chrome tab, or when the extension stopped for a CAPTCHA / limit. */
+function BridgeBanner() {
+  const b = useBridge();
+  if (!b) return null;
+  const notes = (Object.keys(BRIDGE_SITES) as (keyof typeof BRIDGE_SITES)[]).flatMap((site) => {
+    const s = b[site];
+    const name = BRIDGE_SITES[site].name;
+    if (s.state === 'blocked') return [t('{name}: tiện ích đang dừng chờ bạn ({message}). Xử lý trên tab đó rồi bấm Tiếp tục.', { name, message: s.message ?? '' })];
+    if (s.waiting > 0 && !s.connected) return [t('{name}: {n} việc đang chờ tab Chrome. Mở {url}, đăng nhập và bấm Chạy trên tiện ích VIP Studio.', { name, n: s.waiting, url: BRIDGE_SITES[site].url })];
+    return [];
+  });
+  if (!notes.length) return null;
+  return (
+    <div className="panel" style={{ background: 'var(--warn-soft)', color: 'var(--warn)', marginBottom: 12 }}>
+      {notes.map((n) => (
+        <div key={n}>{n}</div>
+      ))}
+    </div>
+  );
+}
 
 export function App() {
   const [page, setPage] = useState<Page>(() => (localStorage.getItem('page') as Page) || 'generate');
@@ -102,6 +123,7 @@ export function App() {
           </div>
         </aside>
         <main>
+          <BridgeBanner />
           {error && <div className="panel" style={{ color: 'var(--err)', marginBottom: 12 }}>{t('Không tải được cấu hình: {error}', { error })}</div>}
           {!meta ? (
             <div className="empty">{t('Đang tải…')}</div>

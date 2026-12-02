@@ -1172,3 +1172,67 @@ test('HTTP: workflow dry run and run end to end', { skip: !hasFfmpeg && 'ffmpeg 
     await queue.close();
   }
 });
+
+test('HTTP: Chrome extension bridge for Flow / Meta web jobs', async () => {
+  const { providers, settings, queue, chars } = await setup();
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const h = { 'Content-Type': 'application/json', 'X-API-Key': settings.apiKey };
+  settings.providers['flow-web'].startGapMs = 0;
+  try {
+    assert.equal(settings.providers['meta-web'].concurrency, 1);
+    let r = await fetch(`${base}/bridge/poll?site=flow`);
+    assert.equal(r.status, 401, 'needs the API key');
+    r = await fetch(`${base}/batches`, { method: 'POST', headers: h, body: JSON.stringify({ prompts: 'mèo cam\nchó trắng', image: { provider: 'flow-web', model: 'flow-image' } }) });
+    assert.equal(r.status, 201, await r.clone().text());
+    const { batchId } = (await r.json()) as { batchId: string };
+    // the queue starts the job; it waits for the extension
+    type T = { id: string; prompt: string; kind: string };
+    let task = null as T | null;
+    for (let i = 0; i < 50 && !task; i++) {
+      await new Promise((res) => setTimeout(res, 100));
+      task = ((await (await fetch(`${base}/bridge/poll?site=flow&version=test`, { headers: h })).json()) as { task: T | null }).task;
+    }
+    if (!task) throw new Error('extension gets a task');
+    assert.equal(task.kind, 'image');
+    assert.equal((await (await fetch(`${base}/bridge/poll?site=meta`, { headers: h })).json()).task, null, 'other site gets nothing');
+    type S = Record<string, { connected: boolean; working: number; state: string; message: string }>;
+    let st = (await (await fetch(`${base}/bridge/status`, { headers: h })).json()) as S;
+    assert.equal(st.flow.connected, true);
+    assert.equal(st.flow.working, 1);
+    r = await fetch(`${base}/bridge/tasks/${task.id}/heartbeat`, { method: 'POST', headers: h, body: JSON.stringify({ state: 'blocked', message: 'Trang hiện CAPTCHA', progress: 0.3 }) });
+    assert.deepEqual(await r.json(), { alive: true });
+    st = (await (await fetch(`${base}/bridge/status`, { headers: h })).json()) as S;
+    assert.equal(st.flow.state, 'blocked');
+    // send back two images
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const fd = new FormData();
+    fd.append('files', new Blob([png], { type: 'image/png' }), 'a.png');
+    fd.append('files', new Blob([png], { type: 'image/png' }), 'b.png');
+    r = await fetch(`${base}/bridge/tasks/${task.id}/result`, { method: 'POST', headers: { 'X-API-Key': settings.apiKey }, body: fd });
+    assert.equal(r.status, 200, await r.clone().text());
+    // second job: the extension reports a policy refusal
+    let t2: { id: string; prompt: string } | null = null;
+    for (let i = 0; i < 50 && !t2; i++) {
+      await new Promise((res) => setTimeout(res, 100));
+      t2 = ((await (await fetch(`${base}/bridge/poll?site=flow`, { headers: h })).json()) as { task: typeof t2 }).task;
+    }
+    assert.notEqual(t2!.prompt, task.prompt);
+    await fetch(`${base}/bridge/tasks/${t2!.id}/fail`, { method: 'POST', headers: h, body: JSON.stringify({ kind: 'policy', message: 'Trang từ chối prompt' }) });
+    await waitBatch(queue, batchId, 10_000);
+    const jobs = queue.list({ batchId }).sort((a, b) => a.index - b.index);
+    assert.equal(jobs[0].status, 'done');
+    assert.equal(jobs[0].outputs.length, 2);
+    assert.ok(jobs[0].log.some((l) => /CAPTCHA/.test(l)));
+    assert.equal(jobs[1].status, 'failed');
+    assert.match(jobs[1].error!, /từ chối/);
+    r = await fetch(`${base}/bridge/tasks/${t2!.id}/heartbeat`, { method: 'POST', headers: h, body: '{}' });
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { alive: false }, 'finished task is gone');
+  } finally {
+    server.close();
+    await queue.close();
+  }
+});

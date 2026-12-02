@@ -16,6 +16,7 @@ import { sliceRanges, type SliceSpec } from './cuts.ts';
 import { compileWorkflow } from './workflowRun.ts';
 import type { Workflow } from './workflow.ts';
 import { ProviderError } from './types.ts';
+import { bridge, SITES, type Site } from './bridge.ts';
 import { modelsFor } from './providers/registry.ts';
 import { JobQueue } from './queue.ts';
 import { dirs, extOf, mimeOf, newId, resolveFile, saveSettings } from './store.ts';
@@ -556,6 +557,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   ui.get('/state', (_req, res) => res.json(queue.state()));
   ui.get('/jobs', (req, res) => res.json(queue.list({ batchId: req.query.batchId as string, status: req.query.status as string })));
   ui.get('/batches', (_req, res) => res.json(queue.batches()));
+  ui.get('/bridge/status', (_req, res) => res.json(bridge.status()));
 
   ui.get('/events', (req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -714,6 +716,44 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   // Liveness check for scripts and agents: no key needed, reveals nothing about jobs or settings.
   v1.get('/health', (_req, res) => res.json({ ok: true, app: 'vip-studio', version: VERSION, api: 'v1' }));
   v1.use(keyGuard);
+
+  // ---------- Chrome extension bridge (Google Flow / Meta AI in the user's own tab) ----------
+  const siteOf = (v: unknown): Site => {
+    if (!SITES.includes(v as Site)) throw new HttpError(400, `site phải là ${SITES.join(' hoặc ')}`);
+    return v as Site;
+  };
+  const onTask = (fn: (id: string, req: Request) => unknown) =>
+    wrap(async (req, res) => {
+      try {
+        res.json((await fn(String(req.params.id), req)) ?? { ok: true });
+      } catch (e) {
+        if (e instanceof ProviderError) throw new HttpError(404, e.message);
+        throw e;
+      }
+    });
+  v1.get('/bridge/poll', (req, res) => {
+    const state = ['idle', 'working', 'blocked', 'paused'].includes(String(req.query.state)) ? (String(req.query.state) as 'idle') : 'idle';
+    res.json({ task: bridge.poll(siteOf(req.query.site), { version: String(req.query.version ?? ''), state, message: req.query.message ? String(req.query.message).slice(0, 300) : undefined }) });
+  });
+  v1.post(
+    '/bridge/tasks/:id/heartbeat',
+    onTask((id, req) => ({ alive: bridge.heartbeat(id, { state: req.body?.state === 'blocked' ? 'blocked' : 'working', message: req.body?.message ? String(req.body.message).slice(0, 300) : undefined, progress: Number(req.body?.progress) || undefined }) })),
+  );
+  v1.post(
+    '/bridge/tasks/:id/result',
+    upload.array('files', 20),
+    onTask((id, req) => {
+      const files = ((req.files as Express.Multer.File[]) ?? []).filter((f) => /^(image|video)\//.test(f.mimetype));
+      if (!files.length) throw new HttpError(400, 'Không có tệp ảnh hoặc video');
+      bridge.complete(
+        id,
+        files.map((f) => ({ data: f.buffer, mimeType: f.mimetype })),
+      );
+    }),
+  );
+  v1.post('/bridge/tasks/:id/fail', onTask((id, req) => bridge.fail(id, String(req.body?.kind ?? 'transient'), String(req.body?.message ?? '').slice(0, 500))));
+  v1.post('/bridge/tasks/:id/release', onTask((id) => bridge.release(id)));
+  v1.get('/bridge/status', (_req, res) => res.json(bridge.status()));
   const baseUrl = (req: Request) => `${req.protocol}://${req.get('host')}/api/v1/files`;
   v1.get('/models', (_req, res) =>
     res.json(

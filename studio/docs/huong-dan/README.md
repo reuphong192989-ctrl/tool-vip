@@ -202,6 +202,8 @@ Real-ESRGAN cho chất lượng tốt nhất (cần cài riêng, xem README), ff
 
 **Job báo lỗi `rate_limit` hoặc 429?** Nhà cung cấp đang giới hạn tốc độ. Studio tự cho key nghỉ rồi thử lại; muốn ít gặp hơn thì giảm *Luồng / key* hoặc tăng *Giãn cách* trong Cài đặt, hoặc thêm key.
 
+**Dùng tài khoản Google Flow / Meta AI thay vì API key?** Cài tiện ích Chrome trong thư mục `studio/extension` theo [hướng dẫn này](../../extension/README.md), mở trang Flow/Meta đã đăng nhập, bấm *Chạy* trên bảng VIP Studio ở góc trang, rồi tạo lô với nhà cung cấp *Google Flow (tài khoản của bạn, qua Chrome)* hoặc *Meta AI (…)*. Gặp CAPTCHA hay báo hết lượt, tiện ích dừng và chờ bạn xử lý.
+
 **Job báo `policy`?** Prompt bị bộ lọc nội dung của nhà cung cấp chặn. Sửa prompt rồi bấm chạy lại.
 
 **Ghép video báo lỗi ffmpeg?** Máy chưa có ffmpeg hoặc app không tìm thấy. Cài theo mục 1 rồi mở lại app.

@@ -2,6 +2,8 @@
 
 Mỗi tệp `.ts`/`.js` trong thư mục này (hoặc trong thư mục đặt ở biến `STUDIO_PLUGIN_DIR`) có `export default` một `ProviderAdapter` sẽ được nạp khi server khởi động. Tệp bắt đầu bằng `_` sẽ bị bỏ qua, nên `_template.ts` chỉ là mẫu.
 
+Muốn dùng tài khoản Google Flow / Meta AI trên trình duyệt thay vì API: xem tiện ích Chrome ở [`studio/extension`](../../../extension/README.md) (nhà cung cấp `flow-web`, `meta-web`).
+
 Adapter **trùng `id`** với adapter có sẵn (`gemini`, `openai`, `xai`) sẽ thay thế adapter đó.
 
 ## Hợp đồng
