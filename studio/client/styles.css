@@ -22,7 +22,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --bg: #0f0f14;
     --panel: #17171f;
     --panel-2: #1e1e28;
@@ -43,6 +43,28 @@
     --shadow: none;
     color-scheme: dark;
   }
+}
+
+:root[data-theme='dark'] {
+  --bg: #0f0f14;
+  --panel: #17171f;
+  --panel-2: #1e1e28;
+  --border: #2b2b37;
+  --text: #ececf2;
+  --muted: #9a9aab;
+  --accent: #8b7fff;
+  --accent-2: #a197ff;
+  --accent-soft: #26233f;
+  --ok: #3ccf8a;
+  --ok-soft: #15302a;
+  --warn: #f0b24a;
+  --warn-soft: #362a13;
+  --err: #ff6b66;
+  --err-soft: #3a1c1c;
+  --info: #67a8ff;
+  --info-soft: #172840;
+  --shadow: none;
+  color-scheme: dark;
 }
 
 * {
@@ -1118,4 +1140,16 @@ path.wf-edge.pending {
   .wf-wrap { flex-direction: column; height: auto; }
   .wf-lib, .wf-inspector { width: auto; }
   .wf-canvas { height: 60vh; flex: none; }
+}
+
+.theme-btn {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 6px;
+  width: 26px;
+  height: 22px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
 }

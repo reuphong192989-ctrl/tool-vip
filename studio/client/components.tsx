@@ -1,14 +1,15 @@
 import { useMemo, useRef, useState } from 'react';
 import { api, fileUrl, isVideo, type Job, type UploadedFile } from './api.ts';
 import { useApp } from './App.tsx';
+import { t } from './i18n.ts';
 
 export const STATUS_LABEL: Record<string, string> = {
-  queued: 'Chờ chạy',
-  waiting: 'Chờ job trước',
-  running: 'Đang chạy',
-  done: 'Xong',
-  failed: 'Lỗi',
-  canceled: 'Đã hủy',
+  queued: t('Chờ chạy'),
+  waiting: t('Chờ job trước'),
+  running: t('Đang chạy'),
+  done: t('Xong'),
+  failed: t('Lỗi'),
+  canceled: t('Đã hủy'),
 };
 
 export function Seg<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
@@ -54,7 +55,7 @@ export function FileDrop({
       const up = await api.upload(picked);
       onChange(multiple ? [...files, ...up.filter((u) => !files.some((f) => f.path === u.path && f.name === u.name))] : up.slice(0, 1));
     } catch (e) {
-      toast(`Tải lên lỗi: ${(e as Error).message}`, true);
+      toast(t('Tải lên lỗi: {error}', { error: (e as Error).message }), true);
     } finally {
       setBusy(false);
     }
@@ -76,7 +77,7 @@ export function FileDrop({
           void add(e.dataTransfer.files);
         }}
       >
-        {busy ? 'Đang tải lên…' : label}
+        {busy ? t('Đang tải lên…') : label}
         <input
           ref={input}
           type="file"
@@ -138,20 +139,20 @@ export function QueueControls() {
     <div className="statusbar">
       {queue.state.paused ? (
         <button className="btn primary" onClick={() => act('run')}>
-          ▶ Chạy
+          {t('▶ Chạy')}
         </button>
       ) : (
         <button className="btn" onClick={() => act('pause')}>
-          ❚❚ Tạm dừng
+          {t('❚❚ Tạm dừng')}
         </button>
       )}
-      <button className="btn" onClick={() => act('stop')} title="Dừng và đưa các job đang chạy về hàng đợi">
-        ■ Dừng
+      <button className="btn" onClick={() => act('stop')} title={t('Dừng và đưa các job đang chạy về hàng đợi')}>
+        {t('■ Dừng')}
       </button>
-      <span className="chip running">Đang chạy {c.running ?? 0}</span>
-      <span className="chip queued">Hàng đợi {(c.queued ?? 0) + (c.waiting ?? 0)}</span>
-      <span className="chip done">Xong {c.done ?? 0}</span>
-      <span className="chip failed">Lỗi {c.failed ?? 0}</span>
+      <span className="chip running">{t('Đang chạy {n}', { n: c.running ?? 0 })}</span>
+      <span className="chip queued">{t('Hàng đợi {n}', { n: (c.queued ?? 0) + (c.waiting ?? 0) })}</span>
+      <span className="chip done">{t('Xong {n}', { n: c.done ?? 0 })}</span>
+      <span className="chip failed">{t('Lỗi {n}', { n: c.failed ?? 0 })}</span>
     </div>
   );
 }
@@ -196,37 +197,37 @@ export function JobTable({ jobs, compact = false }: { jobs: Job[]; compact?: boo
           value={filter}
           onChange={setFilter}
           options={[
-            ['all', `Tất cả ${jobs.length}`],
-            ['running', 'Đang chạy'],
-            ['queued', 'Chờ'],
-            ['done', 'Xong'],
-            ['failed', 'Lỗi'],
+            ['all', t('Tất cả {n}', { n: jobs.length })],
+            ['running', t('Đang chạy')],
+            ['queued', t('Chờ')],
+            ['done', t('Xong')],
+            ['failed', t('Lỗi')],
           ]}
         />
         <div className="row">
           <button className="btn sm" disabled={!ids.length} onClick={() => act('/api/jobs/retry', ids)}>
-            ↻ Chạy lại ({ids.length})
+            {t('↻ Chạy lại ({n})', { n: ids.length })}
           </button>
           <button className="btn sm" disabled={!ids.length} onClick={() => act('/api/jobs/cancel', ids)}>
-            Hủy
+            {t('Hủy')}
           </button>
-          <button className="btn sm" disabled={!movable.length} title="Chạy các job đã chọn trước mọi job đang chờ" onClick={() => act('/api/jobs/move', movable, { to: 'top' })}>
-            ⤒ Lên đầu
+          <button className="btn sm" disabled={!movable.length} title={t('Chạy các job đã chọn trước mọi job đang chờ')} onClick={() => act('/api/jobs/move', movable, { to: 'top' })}>
+            {t('⤒ Lên đầu')}
           </button>
-          <button className="btn sm" disabled={!movable.length} title="Để các job đã chọn chạy sau cùng" onClick={() => act('/api/jobs/move', movable, { to: 'bottom' })}>
-            ⤓ Xuống cuối
+          <button className="btn sm" disabled={!movable.length} title={t('Để các job đã chọn chạy sau cùng')} onClick={() => act('/api/jobs/move', movable, { to: 'bottom' })}>
+            {t('⤓ Xuống cuối')}
           </button>
           <button className="btn sm danger" disabled={!ids.length} onClick={() => act('/api/jobs/remove', ids)}>
-            Xoá khỏi danh sách
+            {t('Xoá khỏi danh sách')}
           </button>
           <button className="btn sm" onClick={() => act('/api/jobs/retry', jobs.filter((j) => j.status === 'failed').map((j) => j.id))}>
-            ↻ Chạy lại mọi lỗi
+            {t('↻ Chạy lại mọi lỗi')}
           </button>
         </div>
       </div>
       <div className="scroll">
         {shown.length === 0 ? (
-          <div className="empty">Chưa có job nào.</div>
+          <div className="empty">{t('Chưa có job nào.')}</div>
         ) : (
           <table className="table">
             <thead>
@@ -239,10 +240,10 @@ export function JobTable({ jobs, compact = false }: { jobs: Job[]; compact?: boo
                   />
                 </th>
                 <th style={{ width: 36 }}>#</th>
-                <th>Kết quả</th>
+                <th>{t('Kết quả')}</th>
                 <th>Prompt</th>
                 {!compact && <th>Model</th>}
-                <th>Trạng thái</th>
+                <th>{t('Trạng thái')}</th>
                 <th />
               </tr>
             </thead>
@@ -264,7 +265,7 @@ export function JobTable({ jobs, compact = false }: { jobs: Job[]; compact?: boo
                   </td>
                   <td>
                     <div className="prompt-cell">{j.prompt.split('\n\nCharacters —')[0]}</div>
-                    {j.deps.length > 0 && <div className="hint">↳ dùng kết quả của {j.deps.length} job trước</div>}
+                    {j.deps.length > 0 && <div className="hint">{t('↳ dùng kết quả của {n} job trước', { n: j.deps.length })}</div>}
                   </td>
                   {!compact && (
                     <td className="hint">
@@ -275,7 +276,7 @@ export function JobTable({ jobs, compact = false }: { jobs: Job[]; compact?: boo
                   )}
                   <td>
                     <span className={`chip ${j.status}`}>{STATUS_LABEL[j.status]}</span>
-                    {j.attempts > 1 && <span className="hint"> · lần {j.attempts}</span>}
+                    {j.attempts > 1 && <span className="hint">{t(' · lần {n}', { n: j.attempts })}</span>}
                     {j.status === 'running' && (
                       <div className="progress">
                         <div style={{ width: `${Math.max(5, (j.progress ?? 0) * 100)}%` }} />
@@ -317,11 +318,11 @@ function JobDrawer({ job, onClose }: { job: Job; onClose: () => void }) {
             Job #{job.index + 1} · <span className={`chip ${job.status}`}>{STATUS_LABEL[job.status]}</span>
           </h2>
           <button className="btn sm" onClick={onClose}>
-            Đóng
+            {t('Đóng')}
           </button>
         </div>
         <div className="hint">
-          {job.provider} · {job.model} · lô {job.batchId} · {job.attempts} lần chạy
+          {t('{provider} · {model} · lô {batch} · {n} lần chạy', { provider: job.provider, model: job.model, batch: job.batchId, n: job.attempts })}
         </div>
         {job.outputs.length > 0 && (
           <div className="media-grid">
@@ -335,25 +336,25 @@ function JobDrawer({ job, onClose }: { job: Job; onClose: () => void }) {
         {job.error && <div className="panel" style={{ color: 'var(--err)' }}>{job.error}</div>}
         <div>
           <div className="row" style={{ justifyContent: 'space-between' }}>
-            <strong>Prompt đã gửi</strong>
+            <strong>{t('Prompt đã gửi')}</strong>
             <button className="btn sm" onClick={() => copy(job.prompt)}>
-              Sao chép
+              {t('Sao chép')}
             </button>
           </div>
           <div className="log">{job.prompt}</div>
         </div>
         <div>
-          <strong>Thông số</strong>
+          <strong>{t('Thông số')}</strong>
           <div className="log">{JSON.stringify(job.params, null, 2)}</div>
         </div>
         {(job.refs.length > 0 || job.firstFrame) && (
           <div>
-            <strong>Ảnh đầu vào</strong>
+            <strong>{t('Ảnh đầu vào')}</strong>
             <div className="files">
               {job.firstFrame && (
                 <div className="f">
                   <img src={fileUrl(job.firstFrame)} alt="" />
-                  <span className="tag">đầu</span>
+                  <span className="tag">{t('đầu')}</span>
                 </div>
               )}
               {job.refs.map((r) => (
@@ -365,7 +366,7 @@ function JobDrawer({ job, onClose }: { job: Job; onClose: () => void }) {
           </div>
         )}
         <div>
-          <strong>Nhật ký</strong>
+          <strong>{t('Nhật ký')}</strong>
           <div className="log">{job.log.join('\n') || '—'}</div>
         </div>
       </div>

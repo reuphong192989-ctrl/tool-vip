@@ -9,6 +9,7 @@ import { TimelinePage } from './pages/Timeline.tsx';
 import { VoicePage } from './pages/Voice.tsx';
 import { WorkflowPage } from './pages/Workflow.tsx';
 import { SettingsPage } from './pages/Settings.tsx';
+import { getTheme, setTheme, t, type Theme } from './i18n.ts';
 
 type Page = 'generate' | 'workflow' | 'story' | 'voice' | 'timeline' | 'queue' | 'characters' | 'tools' | 'settings';
 
@@ -42,6 +43,12 @@ export function App() {
   const [toastMsg, setToast] = useState<{ msg: string; err: boolean } | null>(null);
   const { meta, error, refresh } = useMeta();
   const queue = useQueue();
+  const [theme, setThemeState] = useState<Theme>(getTheme);
+  const nextTheme = () => {
+    const n: Theme = theme === 'auto' ? 'light' : theme === 'light' ? 'dark' : 'auto';
+    setTheme(n);
+    setThemeState(n);
+  };
 
   useEffect(() => {
     try {
@@ -82,19 +89,22 @@ export function App() {
           {PAGES.map((p) => (
             <button key={p.id} className={`nav ${page === p.id ? 'active' : ''}`} onClick={() => setPage(p.id)}>
               <span style={{ width: 16, textAlign: 'center' }}>{p.icon}</span>
-              {p.label}
+              {t(p.label)}
               {p.id === 'queue' && active > 0 && <span className="chip running" style={{ marginLeft: 'auto' }}>{active}</span>}
             </button>
           ))}
           <div className="foot">
             <span className={`dot ${queue.connected ? 'on' : ''}`} />
-            {queue.connected ? (queue.state.paused ? 'Đang tạm dừng' : 'Đã kết nối') : 'Mất kết nối server'}
+            <span style={{ flex: 1 }}>{queue.connected ? (queue.state.paused ? t('Đang tạm dừng') : t('Đã kết nối')) : t('Mất kết nối server')}</span>
+            <button className="theme-btn" onClick={nextTheme} title={t(theme === 'light' ? 'Giao diện sáng' : theme === 'dark' ? 'Giao diện tối' : 'Giao diện theo hệ thống')}>
+              {theme === 'light' ? '☀' : theme === 'dark' ? '☾' : '◐'}
+            </button>
           </div>
         </aside>
         <main>
-          {error && <div className="panel" style={{ color: 'var(--err)', marginBottom: 12 }}>Không tải được cấu hình: {error}</div>}
+          {error && <div className="panel" style={{ color: 'var(--err)', marginBottom: 12 }}>{t('Không tải được cấu hình: {error}', { error })}</div>}
           {!meta ? (
-            <div className="empty">Đang tải…</div>
+            <div className="empty">{t('Đang tải…')}</div>
           ) : page === 'generate' ? (
             <GeneratePage />
           ) : page === 'workflow' ? (

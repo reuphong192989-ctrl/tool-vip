@@ -13,6 +13,25 @@ npm run build      # build giao diện
 npm start          # mở http://127.0.0.1:8787
 ```
 
+Hoặc `npm run app`: build giao diện, chạy server và tự mở trình duyệt.
+
+### App desktop (Windows, macOS, Linux)
+
+Thư mục `desktop/` bọc studio thành app có cửa sổ riêng (Electron): app tự chạy server trên một cổng trống của máy, mở giao diện trong cửa sổ, tắt app là server dừng theo. Dữ liệu dùng chung thư mục với `npm start` (`~/VIP Studio` hoặc `STUDIO_DATA_DIR`). Vẫn cần ffmpeg trên máy (hoặc đặt `FFMPEG_PATH`).
+
+```bash
+cd studio && npm install          # lần đầu
+cd desktop && npm install
+npm start                         # chạy thử app
+npm run dist                      # tạo bộ cài cho hệ điều hành đang dùng vào desktop/release
+```
+
+`npm run dist:win`, `dist:mac`, `dist:linux` chọn riêng từng hệ (bộ cài Windows nên tạo trên Windows, bản macOS phải tạo trên Mac). Bộ cài chưa ký số: Windows SmartScreen và macOS Gatekeeper sẽ hỏi lần đầu mở. Bản đóng gói mang theo cả `node_modules` của studio nên khá nặng (khoảng 450 MB sau khi giải nén).
+
+### Giao diện
+
+Cài đặt › Giao diện: tiếng Việt / English, nền sáng / tối / theo hệ thống (nút ◐ ở góc dưới thanh bên đổi nhanh). Bản English hiện mới dịch khung ứng dụng, Hàng đợi và Cài đặt.
+
 Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http://127.0.0.1:5173). Chạy test: `npm test`.
 
 | Biến môi trường | Mặc định | Ý nghĩa |
@@ -195,5 +214,6 @@ Callback gửi `{"event":"job.finished","job":{…}}` cho từng job và `{"even
 - Nâng độ phân giải: chưa có các model ngoài Real-ESRGAN (UltraSharp, Remacri…) và chưa có khung so sánh trước/sau; phần Real-ESRGAN đã kiểm bằng chương trình giả lập cùng dòng lệnh, **chưa chạy với bản Real-ESRGAN thật**.
 - Voice Studio: chưa có nhân bản giọng, chưa có nhiều người nói trong một đoạn; các model giọng đọc **chưa chạy với key thật**. Timeline chưa có nhiều track video chồng nhau, chữ/logo đè hình, xuất sang CapCut.
 - Workflow: chưa có node Timeline/Slideshow/Story, chưa có điều kiện rẽ nhánh hay vòng lặp, chưa xem nhật ký theo node (xem ở Hàng đợi).
-- Đóng gói thành app desktop (Electron/Tauri): cấu trúc server + giao diện web đã sẵn để bọc.
+- App desktop: chưa có biểu tượng riêng, chưa ký số, chưa tự cập nhật; chưa kèm ffmpeg trong bộ cài. Bộ cài Windows/macOS chưa tạo thử (đã chạy và đóng gói thử bản Linux).
+- Tiếng Anh: mới dịch khung ứng dụng, Hàng đợi, Cài đặt; các trang khác và thông báo lỗi từ server vẫn là tiếng Việt.
 - Các adapter Gemini/OpenAI/xAI viết theo SDK và tài liệu chính thức nhưng **chưa chạy thử với key thật**; luồng đầu-cuối đã kiểm bằng provider thử nghiệm.

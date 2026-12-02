@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "concurrently -k -n server,web \"tsx watch server/index.ts\" \"vite\"",
     "build": "vite build",
-    "start": "NODE_ENV=production tsx server/index.ts",
+    "start": "tsx server/index.ts",
+    "app": "vite build && tsx server/index.ts --open",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test server/studio.test.ts"
   },

@@ -1,0 +1,35 @@
+{
+  "name": "vip-studio-desktop",
+  "productName": "VIP Studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "VIP Studio desktop app: the studio server and its web interface in one window",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "npm --prefix .. run build && electron .",
+    "dist": "npm --prefix .. run build && electron-builder",
+    "dist:win": "npm --prefix .. run build && electron-builder --win",
+    "dist:mac": "npm --prefix .. run build && electron-builder --mac",
+    "dist:linux": "npm --prefix .. run build && electron-builder --linux"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "vn.vipstudio.desktop",
+    "productName": "VIP Studio",
+    "directories": { "output": "release" },
+    "files": ["main.cjs", "loading.html"],
+    "extraResources": [
+      { "from": "../dist", "to": "studio/dist" },
+      { "from": "../server", "to": "studio/server", "filter": ["**/*", "!**/*.test.ts"] },
+      { "from": "../package.json", "to": "studio/package.json" },
+      { "from": "../node_modules", "to": "studio/node_modules" }
+    ],
+    "win": { "target": "nsis" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
+    "mac": { "target": "dmg", "category": "public.app-category.video" },
+    "linux": { "target": "AppImage", "category": "AudioVideo" }
+  }
+}
