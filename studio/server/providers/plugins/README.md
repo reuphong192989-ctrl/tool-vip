@@ -21,3 +21,17 @@ generate(req: GenRequest, ctx: GenContext): Promise<GenOutput[]>
   - `transient`: thử lại với backoff.
 
 `req.refs`, `req.firstFrame`, `req.lastFrame` đã được đọc sẵn thành `Buffer` kèm `mimeType`. Prompt đã được mở rộng `@nhân_vật` và bỏ các thẻ nội dòng.
+
+## Trợ lý viết prompt (tuỳ chọn)
+
+Muốn adapter của bạn viết được prompt, thêm model `kind: 'text'` vào `models` và hàm:
+
+```ts
+complete(req: TextRequest, ctx: TextContext): Promise<string>
+```
+
+- `req.system`, `req.prompt`: chỉ dẫn và nội dung (dòng `IDEA:`, `CHARACTERS:`, `COUNT:`); `req.images`: ảnh cho model xem.
+- `req.json === true`: trả về JSON `{"prompts": ["..."]}`. Studio vẫn đọc được danh sách đánh số hoặc mỗi dòng một prompt nếu model không theo JSON.
+- `ctx.credential`, `ctx.signal`, và các `ProviderError` như ở trên: studio mượn credential từ cùng kho key với hàng đợi.
+
+Sau đó chọn model trong Cài đặt › Trợ lý viết prompt.

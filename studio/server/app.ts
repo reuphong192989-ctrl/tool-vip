@@ -5,8 +5,10 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { CharacterLibrary } from './characters.ts';
+import { CATEGORIES, pickLlm, writePrompts, type WriteRequest } from './llm.ts';
 import { composeBatch, type ComposeRequest } from './compose.ts';
 import { maskCredential } from './keypool.ts';
+import { ProviderError } from './types.ts';
 import { modelsFor } from './providers/registry.ts';
 import { JobQueue } from './queue.ts';
 import { dirs, extOf, mimeOf, newId, resolveFile, saveSettings } from './store.ts';
@@ -30,7 +32,9 @@ export const ERROR_CODES = {
   forbidden: 403,
   not_found: 404,
   payload_too_large: 413,
+  rate_limited: 429,
   internal: 500,
+  upstream_error: 502,
 } as const;
 export type ErrorCode = keyof typeof ERROR_CODES;
 
@@ -63,7 +67,9 @@ export function modelCapabilities(m: ModelInfo) {
       ? ['text', ...(maxRefs > 0 ? ['refs'] : [])]
       : m.kind === 'video'
         ? ['text', ...(m.supportsFirstFrame ? ['firstFrame'] : []), ...(m.supportsLastFrame ? ['firstLastFrame'] : []), ...(maxRefs > 0 ? ['refs'] : [])]
-        : [];
+        : m.kind === 'text'
+          ? ['text', ...(maxRefs > 0 ? ['images'] : [])]
+          : [];
   return {
     ...m,
     maxRefs,
@@ -118,10 +124,52 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
       needsCredential: p.needsCredential,
       models: modelsFor(p, settings),
     })),
+    llm: {
+      current: currentLlm(),
+      categories: Object.fromEntries(Object.entries(CATEGORIES).map(([t, cats]) => [t, Object.entries(cats).map(([id, c]) => ({ id, label: c.label }))])),
+    },
   });
+
+  const currentLlm = () => {
+    try {
+      return pickLlm({ providers, settings });
+    } catch {
+      return null;
+    }
+  };
+
+  /** Prompt assistant: maps provider errors to HTTP answers (429 when keys are busy, 400 for setup problems). */
+  async function writeWithLlm(req: Request, res: Response) {
+    const body = (req.body ?? {}) as WriteRequest;
+    checkFiles(body.refs ?? []);
+    for (const r of body.refs ?? []) if (!mimeOf(r).startsWith('image/')) throw new HttpError(400, `Không phải ảnh: ${r}`);
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) controller.abort();
+    });
+    try {
+      const out = await writePrompts(body, {
+        providers,
+        settings,
+        characters,
+        signal: controller.signal,
+        loadImage: async (rel) => {
+          const abs = resolveFile(rel, settings.outputDir);
+          return { path: rel, mimeType: mimeOf(abs), data: await fsp.readFile(abs) };
+        },
+        withCredential: (provider, fn, signal) => queue.withCredential(provider, fn, signal),
+      });
+      res.json(out);
+    } catch (e) {
+      if (!(e instanceof ProviderError)) throw e;
+      const status = e.kind === 'rate_limit' ? 429 : e.kind === 'invalid' || e.kind === 'auth' || e.kind === 'policy' ? 400 : 502;
+      res.status(status).json({ error: e.message, code: status === 429 ? 'rate_limited' : status === 502 ? 'upstream_error' : 'invalid_request', errorKind: e.kind });
+    }
+  }
 
   const publicSettings = () => ({
     outputDir: settings.outputDir,
+    llm: settings.llm ?? null,
     apiKey: settings.apiKey,
     providers: Object.fromEntries(
       Object.entries(settings.providers).map(([id, ps]) => [
@@ -317,6 +365,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
 
   ui.post('/uploads', upload.array('files'), wrap(async (req, res) => res.status(201).json(await storeUploads((req.files as Express.Multer.File[]) ?? []))));
 
+  ui.post('/prompts/write', wrap(writeWithLlm));
   ui.get('/characters', (_req, res) => res.json(characters.list()));
   ui.post(
     '/characters',
@@ -340,12 +389,19 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     wrap(async (req, res) => {
       const body = req.body as {
         outputDir?: string;
+        llm?: { provider?: string; model?: string } | null;
         providers?: Record<string, Partial<Settings['providers'][string]> & { credentials?: string[]; addCredentials?: string[] }>;
       };
       if (body.outputDir) {
         const dir = path.resolve(body.outputDir);
         await fsp.mkdir(dir, { recursive: true });
         settings.outputDir = dir;
+      }
+      if (body.llm === null) settings.llm = undefined;
+      else if (body.llm?.provider && body.llm.model) {
+        const p = providers.get(body.llm.provider);
+        if (!p?.complete) throw new HttpError(400, `${body.llm.provider} không có model viết văn bản`);
+        settings.llm = { provider: p.id, model: String(body.llm.model).trim() };
       }
       for (const [id, patch] of Object.entries(body.providers ?? {})) {
         const ps = settings.providers[id];
@@ -359,7 +415,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
         if (patch.enabled !== undefined) ps.enabled = !!patch.enabled;
         if (Array.isArray(patch.extraModels))
           ps.extraModels = patch.extraModels
-            .filter((m) => m?.id && ['image', 'video'].includes(m.kind))
+            .filter((m) => m?.id && ['image', 'video', 'text'].includes(m.kind))
             .map((m) => ({ id: String(m.id).trim(), kind: m.kind }));
       }
       await saveSettings(settings);
@@ -448,6 +504,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
       res.status(201).json(await storeUploads(files));
     }),
   );
+  v1.post('/prompts/write', wrap(writeWithLlm));
   v1.get('/characters', (_req, res) => res.json(characters.list()));
   v1.post(
     '/characters',

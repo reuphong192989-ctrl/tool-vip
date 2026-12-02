@@ -18,7 +18,18 @@ export const mockProvider: ProviderAdapter = {
   models: [
     { id: 'mock-image', label: 'Mock ảnh', kind: 'image', aspectRatios: ['1:1', '16:9', '9:16'], maxRefs: 14 },
     { id: 'mock-video', label: 'Mock video (cần ffmpeg)', kind: 'video', aspectRatios: ['16:9', '9:16'], durations: [2, 4], supportsFirstFrame: true, supportsLastFrame: true, maxRefs: 3 },
+    { id: 'mock-llm', label: 'Mock LLM', kind: 'text', maxRefs: 10 },
   ],
+  /** Echoes the idea back as prompts: "<idea> (<category>, variant i, N images)". Reads the IDEA/COUNT lines llm.ts writes. */
+  async complete(req, ctx) {
+    await sleep(5, ctx.signal);
+    const idea = req.prompt.match(/^IDEA:\s*([\s\S]*?)\n(?:[A-Z]+:|$)/m)?.[1]?.trim() ?? '';
+    const count = Number(req.prompt.match(/^COUNT:\s*(\d+)/m)?.[1] ?? 1);
+    const category = req.system.match(/^Category: (.+)$/m)?.[1] ?? 'default';
+    if (idea.includes('!policy')) throw new ProviderError('policy', 'Mock: ý tưởng bị chặn bởi chính sách');
+    const prompts = Array.from({ length: count }, (_, i) => `${idea.replace(/\s+/g, ' ')} (${category}, variant ${i + 1}, ${req.images.length} images)`);
+    return req.json ? JSON.stringify({ prompts }) : prompts.join('\n');
+  },
   async generate(req, ctx) {
     const n = (calls.get(req.prompt) ?? 0) + 1;
     calls.set(req.prompt, n);

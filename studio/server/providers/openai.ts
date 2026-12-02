@@ -1,9 +1,9 @@
-import { ProviderError, type GenContext, type GenOutput, type GenRequest, type ProviderAdapter } from '../types.ts';
+import { ProviderError, type GenContext, type GenOutput, type GenRequest, type ProviderAdapter, type TextContext, type TextRequest } from '../types.ts';
 import { classifyError, httpJson } from './errors.ts';
 
 /**
  * OpenAI Images API and xAI (Grok) image API: same request shape, different base URL.
- * With reference images, OpenAI uses /images/edits (multipart).
+ * With reference images, OpenAI uses /images/edits (multipart). Text models (prompt assistant) use Chat Completions.
  */
 const OPENAI_ASPECTS = ['1:1', '3:2', '2:3', '16:9', '9:16', 'auto'];
 
@@ -31,6 +31,38 @@ async function collect(res: ImagesResponse, ctx: GenContext): Promise<GenOutput[
   return outs;
 }
 
+type ChatResponse = { choices?: { message?: { content?: string; refusal?: string } }[] };
+
+/** OpenAI-compatible Chat Completions (OpenAI, xAI). Images go in as data URLs. */
+async function chatComplete(baseUrl: string, req: TextRequest, ctx: TextContext): Promise<string> {
+  const content = [
+    ...req.images.map((r) => ({ type: 'image_url', image_url: { url: `data:${r.mimeType};base64,${r.data.toString('base64')}` } })),
+    { type: 'text', text: req.prompt },
+  ];
+  try {
+    const res = await httpJson<ChatResponse>(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ctx.credential}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: req.model,
+        messages: [
+          { role: 'system', content: req.system },
+          { role: 'user', content: req.images.length ? content : req.prompt },
+        ],
+        ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+        ...(req.json ? { response_format: { type: 'json_object' } } : {}),
+      }),
+      signal: ctx.signal,
+    });
+    const msg = res.choices?.[0]?.message;
+    if (msg?.refusal) throw new ProviderError('policy', msg.refusal);
+    if (!msg?.content?.trim()) throw new ProviderError('transient', 'Model không trả lời');
+    return msg.content;
+  } catch (e) {
+    throw classifyError(e, ctx.signal);
+  }
+}
+
 export const openaiProvider: ProviderAdapter = {
   id: 'openai',
   label: 'OpenAI Images API (GPT Image)',
@@ -38,7 +70,10 @@ export const openaiProvider: ProviderAdapter = {
   models: [
     { id: 'gpt-image-1', label: 'GPT Image 1', kind: 'image', aspectRatios: OPENAI_ASPECTS, maxRefs: 10 },
     { id: 'gpt-image-1-mini', label: 'GPT Image 1 Mini', kind: 'image', aspectRatios: OPENAI_ASPECTS, maxRefs: 10 },
+    { id: 'gpt-4.1-mini', label: 'GPT-4.1 mini', kind: 'text', maxRefs: 10 },
+    { id: 'gpt-4.1', label: 'GPT-4.1', kind: 'text', maxRefs: 10 },
   ],
+  complete: (req, ctx) => chatComplete('https://api.openai.com/v1', req, ctx),
   async generate(req: GenRequest, ctx: GenContext) {
     const n = Math.min(10, Math.max(1, req.params.count ?? 1));
     const headers = { Authorization: `Bearer ${ctx.credential}` };
@@ -79,7 +114,11 @@ export const xaiProvider: ProviderAdapter = {
   id: 'xai',
   label: 'xAI API (Grok image)',
   needsCredential: true,
-  models: [{ id: 'grok-2-image-1212', label: 'Grok 2 Image', kind: 'image', maxRefs: 0 }],
+  models: [
+    { id: 'grok-2-image-1212', label: 'Grok 2 Image', kind: 'image', maxRefs: 0 },
+    { id: 'grok-3-mini', label: 'Grok 3 mini', kind: 'text', maxRefs: 0 },
+  ],
+  complete: (req, ctx) => chatComplete('https://api.x.ai/v1', req, ctx),
   async generate(req: GenRequest, ctx: GenContext) {
     if (req.refs.length) ctx.log('Model này không nhận ảnh tham chiếu: bỏ qua ảnh tham chiếu');
     try {

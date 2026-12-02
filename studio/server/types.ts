@@ -71,10 +71,13 @@ export interface Job extends JobInput {
   progress?: number;
 }
 
+/** text: language models used by the prompt assistant (adapter.complete), not by queue jobs. */
+export type ModelKind = MediaKind | 'text';
+
 export interface ModelInfo {
   id: string;
   label: string;
-  kind: MediaKind;
+  kind: ModelKind;
   aspectRatios?: string[];
   maxRefs?: number;
   durations?: number[];
@@ -120,6 +123,22 @@ export interface GenContext {
   progress: (fraction: number) => void;
 }
 
+export interface TextRequest {
+  model: string;
+  system: string;
+  prompt: string;
+  /** Images the model should look at (vision). */
+  images: RefImage[];
+  temperature?: number;
+  /** Ask for a JSON object answer. */
+  json?: boolean;
+}
+
+export interface TextContext {
+  credential: string;
+  signal: AbortSignal;
+}
+
 export interface ProviderAdapter {
   id: string;
   label: string;
@@ -127,6 +146,8 @@ export interface ProviderAdapter {
   needsCredential: boolean;
   models: ModelInfo[];
   generate(req: GenRequest, ctx: GenContext): Promise<GenOutput[]>;
+  /** Optional: text completion for models of kind 'text' (prompt assistant). */
+  complete?(req: TextRequest, ctx: TextContext): Promise<string>;
 }
 
 export type ProviderErrorKind = 'rate_limit' | 'auth' | 'policy' | 'invalid' | 'transient' | 'canceled' | 'dependency';
@@ -149,11 +170,18 @@ export interface ProviderSettings {
   startGapMs: number;
   maxAttempts: number;
   /** Extra model ids the user typed in (new releases), kind:id. */
-  extraModels: { id: string; kind: MediaKind }[];
+  extraModels: { id: string; kind: ModelKind }[];
+}
+
+export interface LlmSettings {
+  provider: string;
+  model: string;
 }
 
 export interface Settings {
   apiKey: string;
   outputDir: string;
   providers: Record<string, ProviderSettings>;
+  /** Default model for the prompt assistant. */
+  llm?: LlmSettings;
 }

@@ -32,6 +32,7 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
   - *Ảnh → Video*: tạo ảnh rồi dựng video từ chính ảnh đó. Viết `prompt ảnh || prompt video` nếu muốn tách hai prompt.
   - *Nối cảnh*: cảnh N bắt đầu từ khung hình cuối của cảnh N-1.
   - Tuỳ chọn tự ghép tất cả video thành một file.
+- **Trợ lý viết prompt**: viết ý tưởng ngắn (mỗi dòng một ý, hoặc một ý ra nhiều biến thể), kèm ảnh cho LLM xem nếu muốn; chọn loại prompt (chân dung, sản phẩm, điện ảnh, character sheet, cảnh hội thoại, MV, UGC…) và ngôn ngữ. Thẻ `[8s]`, `[9:16]` và `@nhân vật` được giữ nguyên. LLM chọn trong Cài đặt (Gemini, OpenAI, xAI hoặc adapter riêng có hàm `complete()`), dùng chung key và giới hạn với nhà cung cấp đó.
 - **Thẻ trong dòng** ghi đè thiết lập chung: `[8s]` `[9:16]` `[x3]` `[seed:42]` `[1080p]` `[no: chữ, logo]`.
 - **Nhập** `.txt` (mỗi dòng một prompt, `#` là ghi chú) `.csv` hoặc Excel `.xlsx` (trang tính đầu tiên; cột `prompt`, tuỳ chọn `aspect`, `duration`, `seed`, `count`).
 - **Ảnh tham chiếu theo dòng**: đặt tên `1.png`, `02_b.jpg`, `scene-3.webp`… rồi kéo cả thư mục vào. Ảnh trùng nội dung chỉ lưu một lần.
@@ -78,6 +79,7 @@ Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <ke
 | `POST` | `/api/v1/uploads` | multipart `files`, hoặc JSON `{ "files": [{ "name", "data": "<base64>" }] }`, trả về `path` để dùng làm ảnh tham chiếu |
 | `POST` | `/api/v1/tools` | `{ "op": "concat|slice|frames|lastFrame", "inputs": [...], "everySeconds" }` |
 | `GET/POST` | `/api/v1/characters` | |
+| `POST` | `/api/v1/prompts/write` | Trợ lý viết prompt, xem bên dưới |
 | `POST` | `/api/v1/queue/run|pause|stop` | |
 | `GET` | `/api/v1/models` | Nhà cung cấp và năng lực từng model, xem bên dưới |
 | `POST` | `/api/v1/jobs/move` | `{ "ids": [...], "to": "top" \| "bottom" }`: job đang chờ chạy trước / sau mọi job khác, giữ thứ tự trong `ids` |
@@ -107,6 +109,24 @@ Mỗi nhà cung cấp: `id`, `label`, `available` (kèm `reason`: `disabled` ho�
 | `referenceBinding` | `position`: ảnh gửi theo thứ tự. `@tên` nhân vật thêm ảnh và mô tả của nhân vật vào prompt |
 | `aspectRatios`, `durations`, `resolutions`, `imageSizes` | Giá trị nhận được (thiếu = để nhà cung cấp tự quyết) |
 
+### Trợ lý viết prompt (`POST /api/v1/prompts/write`)
+
+```json
+{ "ideas": "@Luna mở cửa tàu, gió cát thổi vào [8s]\nhai người cãi nhau trong bếp", "target": "video", "category": "cinematic_narrative", "lang": "en" }
+```
+
+| Trường | |
+|---|---|
+| `ideas` | Chuỗi (mỗi dòng một ý, `#` là ghi chú) hoặc mảng |
+| `mode` | `each` (mặc định, mỗi ý một prompt) hoặc `variants` (`count` biến thể từ một ý, tối đa 20) |
+| `target` | `image` (mặc định) hoặc `video` |
+| `category` | Xem `GET /api/meta` → `llm.categories`; ví dụ `character_sheet`, `product_commercial`, `dialogue_scene` |
+| `lang` | `en` (mặc định; lời thoại và chữ trong ảnh giữ ngôn ngữ gốc) hoặc `same` |
+| `refs` | Ảnh cho LLM xem (đường dẫn từ `/uploads`) |
+| `provider`, `model` | Tuỳ chọn; mặc định theo Cài đặt |
+
+Trả `{ "prompts": [...], "warnings": [...], "provider", "model" }`; đưa thẳng `prompts` vào `POST /api/v1/batches`. Một dòng bị từ chối chỉ thành cảnh báo; thiếu key là `400`, mọi key đang nghỉ là `429 rate_limited`.
+
 ### Mã lỗi
 
 Mọi lỗi HTTP trả `{ "error": "<thông báo>", "code": "<mã>" }`:
@@ -118,7 +138,9 @@ Mọi lỗi HTTP trả `{ "error": "<thông báo>", "code": "<mã>" }`:
 | `forbidden` | 403 | Host lạ, thiếu header giao diện |
 | `not_found` | 404 | Không có lô, job hoặc endpoint |
 | `payload_too_large` | 413 | Tệp tải lên quá 500 MB |
+| `rate_limited` | 429 | Trợ lý viết prompt: mọi key đang bận hoặc đang nghỉ |
 | `internal` | 500 | Lỗi máy chủ (chi tiết chỉ ghi ở log) |
+| `upstream_error` | 502 | Trợ lý viết prompt: nhà cung cấp LLM lỗi |
 
 Job lỗi có `errorKind`: `rate_limit` (key bị giới hạn, đã tự thử lại hết lượt), `auth`, `policy` (nội dung bị từ chối, không thử lại), `invalid`, `transient`, `canceled`, `dependency` (job cha lỗi; chạy lại job cha là đủ).
 

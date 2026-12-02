@@ -11,10 +11,23 @@ export interface ProviderMeta {
   models: ModelInfo[];
 }
 
+export interface LlmMeta {
+  current: { provider: string; model: string } | null;
+  categories: Record<'image' | 'video', { id: string; label: string }[]>;
+}
+
 export interface Meta {
   dataDir: string;
   outputDir: string;
   providers: ProviderMeta[];
+  llm: LlmMeta;
+}
+
+export interface WriteResult {
+  prompts: string[];
+  warnings: string[];
+  provider: string;
+  model: string;
 }
 
 export interface CredStatus {

@@ -3,6 +3,7 @@ import { api, countPrompts, rowOfFile, type Character, type Job, type ModelInfo,
 import { useApp } from '../App.tsx';
 import { FileDrop, JobTable, QueueControls, Seg } from '../components.tsx';
 import { readXlsx, rowsToCsv } from '../xlsx.ts';
+import { PromptAssistant } from './PromptAssistant.tsx';
 
 interface Stage {
   provider: string;
@@ -342,6 +343,17 @@ export function GeneratePage() {
         </div>
 
         <div className="stack">
+          <PromptAssistant
+            target={usesVideo && !usesImage ? 'video' : 'image'}
+            currentPrompts={csv ? '' : text}
+            onUse={(lines, replace) => {
+              // CSV text cannot take plain lines appended: switch back to one prompt per line.
+              if (replace || csv) {
+                setCsv(false);
+                setText(lines.join('\n'));
+              } else setText((t) => (t.trim() ? t.replace(/\s*$/, '\n') : '') + lines.join('\n'));
+            }}
+          />
           <div className="panel stack">
             <div className="row" style={{ justifyContent: 'space-between' }}>
               <h2 style={{ margin: 0 }}>Prompt</h2>

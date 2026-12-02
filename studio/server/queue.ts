@@ -3,11 +3,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { KeyPool, maskCredential } from './keypool.ts';
-import { classifyError } from './providers/errors.ts';
+import { classifyError, sleep } from './providers/errors.ts';
 import { extractLastFrame } from './providers/local.ts';
 import { findModel } from './providers/registry.ts';
 import { STATE_FILES, debouncedWriter, dirs, extOf, mimeOf, newId, readJson, resolveFile, slug, toVirtual } from './store.ts';
-import type { GenOutput, GenRequest, Job, JobInput, ProviderAdapter, RefImage, Settings } from './types.ts';
+import { ProviderError, type GenOutput, type GenRequest, type Job, type JobInput, type ProviderAdapter, type RefImage, type Settings } from './types.ts';
 
 const TERMINAL = new Set(['done', 'failed', 'canceled']);
 const DEP_FAILED = 'Job phụ thuộc bị lỗi hoặc bị hủy';
@@ -212,6 +212,36 @@ export class JobQueue extends EventEmitter {
     });
     this.kick();
     return movable.map((j) => j.id);
+  }
+
+  /**
+   * Borrow one credential of a provider for a request outside the job queue (prompt assistant).
+   * Respects per-credential limits and cooldowns, waits up to waitMs for a free one, and reports
+   * rate limits / rejected keys back to the pool like a job would.
+   */
+  async withCredential<T>(providerId: string, fn: (credential: string) => Promise<T>, signal?: AbortSignal, waitMs = 30_000): Promise<T> {
+    const pool = this.pools.get(providerId);
+    const ps = this.getSettings().providers[providerId];
+    if (!pool || !ps) throw new ProviderError('invalid', `Nhà cung cấp không tồn tại: ${providerId}`);
+    if (!ps.enabled) throw new ProviderError('invalid', `Nhà cung cấp ${providerId} đang tắt (Cài đặt)`);
+    if (pool.size === 0) throw new ProviderError('auth', `Chưa có thông tin xác thực cho ${providerId} (Cài đặt)`);
+    const until = Date.now() + waitMs;
+    let cred = pool.acquire();
+    while (cred === null) {
+      if (Date.now() > until) throw new ProviderError('rate_limit', `Mọi key của ${providerId} đang bận hoặc đang nghỉ`);
+      await sleep(250, signal);
+      cred = pool.acquire();
+    }
+    try {
+      const out = await fn(cred);
+      pool.release(cred, 'ok');
+      return out;
+    } catch (err) {
+      const e = classifyError(err, signal);
+      pool.release(cred, e.kind === 'rate_limit' ? 'rate_limit' : e.kind === 'auth' ? 'auth' : e.kind === 'canceled' ? 'ok' : 'other', { retryAfterMs: e.retryAfterMs, error: e.message });
+      this.emit('state', this.state());
+      throw e;
+    }
   }
 
   state() {

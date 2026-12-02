@@ -96,6 +96,8 @@ VIP Studio đã có: hàng đợi dạng đồ thị phụ thuộc, ba chế đ�
 
 - **J + K: xong (02/12/2026).** `/api/v1/health`, `/api/v1/models` có năng lực model, mã lỗi `code` thống nhất, `errorKind: dependency`, mục hướng dẫn AI agent trong README, đưa job lên đầu / xuống cuối (UI và `/api/v1/jobs/move`), nhập `.xlsx`. "Độ trễ giữa các dòng" đã có từ trước (Cài đặt › Giãn cách, theo từng nhà cung cấp). Chưa làm preupload vì VIP Studio gửi ảnh thẳng qua API của nhà cung cấp, không có bước tải lên riêng.
 
+- **A. Trợ lý LLM: xong (02/12/2026).** Panel trên trang Tạo hàng loạt, `POST /api/v1/prompts/write`, chọn LLM trong Cài đặt. 13 loại prompt ảnh, 12 loại prompt video (có `character_sheet`, `dialogue_scene`), giữ thẻ trong dòng và `@nhân vật` (tự chèn lại nếu LLM làm rơi), gửi kèm mô tả nhân vật cho LLM, một dòng lỗi không làm hỏng cả lô. Adapter: Gemini, OpenAI, xAI (Chat Completions), mock. **Chưa chạy thử với key thật.**
+
 ## Đề xuất thứ tự làm
 
 1. **J + K** (nhỏ, sửa nhanh): health, models có năng lực, mã lỗi, sắp xếp lại, độ trễ, `.xlsx`. Agent và n8n dùng ổn ngay.

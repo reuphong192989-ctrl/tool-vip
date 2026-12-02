@@ -23,6 +23,8 @@ export const geminiProvider: ProviderAdapter = {
     { id: 'imagen-4.0-fast-generate-001', label: 'Imagen 4 Fast', kind: 'image', aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4'], maxRefs: 0 },
     veo('veo-3.1-generate-preview', 'Veo 3.1'),
     veo('veo-3.1-fast-generate-preview', 'Veo 3.1 Fast'),
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', kind: 'text', maxRefs: 10 },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', kind: 'text', maxRefs: 10 },
     { id: 'veo-3.0-generate-001', label: 'Veo 3', kind: 'video', aspectRatios: ['16:9', '9:16'], durations: [8], resolutions: ['720p', '1080p'], supportsFirstFrame: true, maxRefs: 0 },
   ],
 
@@ -32,6 +34,32 @@ export const geminiProvider: ProviderAdapter = {
       if (req.model.startsWith('veo')) return await genVideo(ai, req, ctx);
       if (req.model.startsWith('imagen')) return await genImagen(ai, req, ctx);
       return await genNanoBanana(ai, req, ctx);
+    } catch (e) {
+      throw classifyError(e, ctx.signal);
+    }
+  },
+
+  async complete(req, ctx) {
+    const ai = new GoogleGenAI({ apiKey: ctx.credential });
+    try {
+      const res = await ai.models.generateContent({
+        model: req.model,
+        contents: [
+          {
+            role: 'user',
+            parts: [...req.images.map((r) => ({ inlineData: { data: r.data.toString('base64'), mimeType: r.mimeType } })), { text: req.prompt }],
+          },
+        ],
+        config: {
+          systemInstruction: req.system,
+          temperature: req.temperature,
+          ...(req.json ? { responseMimeType: 'application/json' } : {}),
+          abortSignal: ctx.signal,
+        },
+      });
+      const text = res.text ?? '';
+      if (!text.trim()) throw new ProviderError(res.promptFeedback?.blockReason ? 'policy' : 'transient', `Model không trả lời${res.promptFeedback?.blockReason ? ` (${res.promptFeedback.blockReason})` : ''}`);
+      return text;
     } catch (e) {
       throw classifyError(e, ctx.signal);
     }

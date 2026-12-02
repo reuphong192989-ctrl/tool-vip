@@ -378,3 +378,83 @@ test('dependency failures are tagged with errorKind dependency', async () => {
   assert.equal(queue.get(vid.id)!.errorKind, 'dependency');
   await queue.close();
 });
+
+// ---------- prompt assistant ----------
+
+test('llm helpers: tags split off, answers parsed from JSON, fences or lists', async () => {
+  const { splitTags, parsePrompts, systemPrompt } = await import('./llm.ts');
+  assert.deepEqual(splitTags('@Luna walks [8s] in [the rain] [9:16]'), { text: '@Luna walks in [the rain]', tags: ['[8s]', '[9:16]'] });
+  assert.deepEqual(parsePrompts('{"prompts": ["a\\nb", "c"]}'), ['a b', 'c']);
+  assert.deepEqual(parsePrompts('```json\n{"prompts":["x"]}\n```'), ['x']);
+  assert.deepEqual(parsePrompts('["p1","p2"]'), ['p1', 'p2']);
+  assert.deepEqual(parsePrompts('1. first one\n2) second\n- third'), ['first one', 'second', 'third']);
+  const sys = systemPrompt('video', 'dialogue_scene', 'en', 3);
+  assert.match(sys, /Category: dialogue_scene/);
+  assert.match(sys, /3 clearly different prompts/);
+  assert.match(sys, /@Name/);
+  assert.match(systemPrompt('image', 'nope', 'same', 1), /Category: default[\s\S]*same language/);
+});
+
+test('HTTP: prompt assistant keeps tags and @characters, reports missing setup', async () => {
+  const { providers, settings, queue, chars } = await setup();
+  chars.upsert({ name: 'Mai', notes: 'short black hair', voice: '', images: [] });
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const ui = { 'Content-Type': 'application/json', 'x-studio-ui': '1' };
+  const post = (body: unknown, path = '/api/prompts/write', headers: Record<string, string> = ui) =>
+    fetch(`${base}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  try {
+    // no key anywhere and mock not chosen → clear 400
+    let r = await post({ ideas: 'a cat' });
+    assert.equal(r.status, 400);
+    assert.match(((await r.json()) as { error: string }).error, /Cài đặt/);
+
+    // the meta endpoint lists categories for the UI
+    const meta = (await (await fetch(`${base}/api/meta`)).json()) as { llm: { current: unknown; categories: { image: { id: string }[] } } };
+    assert.equal(meta.llm.current, null);
+    assert.ok(meta.llm.categories.image.some((c) => c.id === 'character_sheet'));
+
+    r = await post({ ideas: 'cô gái đi mưa [8s] [9:16]\n# ghi chú\n@mai gặp @Ghost [x2]', target: 'video', category: 'cinematic_narrative', provider: 'mock', model: 'mock-llm' });
+    assert.equal(r.status, 200);
+    let out = (await r.json()) as { prompts: string[]; warnings: string[]; provider: string };
+    assert.equal(out.prompts.length, 2);
+    assert.equal(out.prompts[0], 'cô gái đi mưa (cinematic_narrative, variant 1, 0 images) [8s] [9:16]');
+    assert.match(out.prompts[1], /@mai gặp @Ghost .* \[x2\]$/);
+    assert.ok(out.warnings.some((w) => w.includes('@Ghost')));
+
+    // variants from one idea, with an image for the model to look at; via the agent API
+    const up = await fetch(`${base}/api/v1/uploads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': settings.apiKey },
+      body: JSON.stringify({ files: [{ name: 'p.png', data: Buffer.from('fake').toString('base64') }] }),
+    });
+    const [img] = (await up.json()) as { path: string }[];
+    r = await post({ ideas: 'perfume bottle', mode: 'variants', count: 3, refs: [img.path], provider: 'mock', model: 'mock-llm' }, '/api/v1/prompts/write', {
+      'Content-Type': 'application/json',
+      'X-API-Key': settings.apiKey,
+    });
+    out = (await r.json()) as { prompts: string[]; warnings: string[]; provider: string };
+    assert.deepEqual(out.prompts, ['perfume bottle (default, variant 1, 1 images)', 'perfume bottle (default, variant 2, 1 images)', 'perfume bottle (default, variant 3, 1 images)']);
+
+    // a blocked line does not sink the others
+    r = await post({ ideas: 'ok line\nbad !policy', provider: 'mock', model: 'mock-llm' });
+    out = (await r.json()) as { prompts: string[]; warnings: string[]; provider: string };
+    assert.equal(out.prompts.length, 1);
+    assert.ok(out.warnings.some((w) => w.startsWith('Dòng 2')));
+
+    // settings choose the default LLM
+    r = await fetch(`${base}/api/settings`, { method: 'PUT', headers: ui, body: JSON.stringify({ llm: { provider: 'mock', model: 'mock-llm' } }) });
+    assert.equal(((await r.json()) as { llm: { provider: string } }).llm.provider, 'mock');
+    r = await post({ ideas: 'x' });
+    assert.equal(((await r.json()) as { provider: string }).provider, 'mock');
+    r = await fetch(`${base}/api/settings`, { method: 'PUT', headers: ui, body: JSON.stringify({ llm: { provider: 'local', model: 'x' } }) });
+    assert.equal(r.status, 400);
+    r = await post({ ideas: 'x', refs: ['../etc/passwd'] });
+    assert.equal(r.status, 400);
+  } finally {
+    server.close();
+    await queue.close();
+  }
+});

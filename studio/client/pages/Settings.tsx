@@ -10,11 +10,12 @@ interface ProviderSettingsView {
   perCredential: number;
   startGapMs: number;
   maxAttempts: number;
-  extraModels: { id: string; kind: 'image' | 'video' }[];
+  extraModels: { id: string; kind: 'image' | 'video' | 'text' }[];
 }
 
 interface SettingsView {
   outputDir: string;
+  llm: { provider: string; model: string } | null;
   apiKey: string;
   providers: Record<string, ProviderSettingsView>;
 }
@@ -125,7 +126,7 @@ function ProviderCard({ id, label, needsCredential, s, onSaved }: { id: string; 
       {id !== 'local' && id !== 'mock' && (
         <label className="field">
           <span>
-            Model mới tự thêm (mỗi dòng <code>image:model-id</code> hoặc <code>video:model-id</code>)
+            Model mới tự thêm (mỗi dòng <code>image:model-id</code>, <code>video:model-id</code> hoặc <code>text:model-id</code> cho trợ lý viết prompt)
           </span>
           <textarea value={extra} onChange={(e) => setExtra(e.target.value)} style={{ minHeight: 50 }} placeholder="video:veo-4.0-generate-preview" />
         </label>
@@ -187,6 +188,7 @@ export function SettingsPage() {
             </button>
           </div>
         </div>
+        <LlmPanel s={s} onSaved={setS} />
         <div className="cards" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))' }}>
           {meta.providers.map((p) =>
             s.providers[p.id] ? <ProviderCard key={p.id} id={p.id} label={p.label} needsCredential={p.needsCredential} s={s.providers[p.id]} onSaved={setS} /> : null,
@@ -219,5 +221,41 @@ export function SettingsPage() {
         </div>
       </div>
     </>
+  );
+}
+
+/** Which language model the prompt assistant uses. "Tự chọn" = first provider with a key. */
+function LlmPanel({ s, onSaved }: { s: SettingsView; onSaved: (v: SettingsView) => void }) {
+  const { meta, toast, refreshMeta } = useApp();
+  const options = meta!.providers.flatMap((p) => p.models.filter((m) => m.kind === 'text').map((m) => ({ value: `${p.id}|${m.id}`, label: `${p.label.split(' (')[0]} · ${m.label}` })));
+  const value = s.llm ? `${s.llm.provider}|${s.llm.model}` : '';
+  const cur = meta!.llm.current;
+  const save = (v: string) => {
+    const [provider, ...rest] = v.split('|');
+    api
+      .put<SettingsView>('/api/settings', { llm: v ? { provider, model: rest.join('|') } : null })
+      .then((r) => {
+        onSaved(r);
+        refreshMeta();
+        toast('Đã lưu');
+      })
+      .catch((e) => toast(e.message, true));
+  };
+  return (
+    <div className="panel stack">
+      <h2 style={{ margin: 0 }}>Trợ lý viết prompt</h2>
+      <div className="hint">LLM dùng để viết prompt từ ý tưởng (trang Tạo hàng loạt và <code>POST /api/v1/prompts/write</code>). Dùng chung key và giới hạn luồng với nhà cung cấp đó.</div>
+      <div className="row">
+        <select value={value} onChange={(e) => save(e.target.value)} style={{ flex: 1 }}>
+          <option value="">Tự chọn (nhà cung cấp đầu tiên đã có key)</option>
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="hint">{cur ? `Đang dùng: ${cur.provider} · ${cur.model}` : 'Chưa dùng được: thêm API key Gemini hoặc OpenAI bên dưới.'}</div>
+    </div>
   );
 }
