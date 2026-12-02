@@ -691,3 +691,175 @@ pre.code {
   flex-direction: column;
   gap: 8px;
 }
+
+/* ---------- timeline ---------- */
+.tl-top {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.4fr) minmax(220px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .tl-top {
+    grid-template-columns: 1fr;
+  }
+}
+.tl-lib {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+}
+.tl-lib-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.tl-kind {
+  width: 18px;
+  text-align: center;
+  color: var(--muted);
+}
+.tl-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tl-screen {
+  position: relative;
+  width: 100%;
+  max-height: 46vh;
+  background: #000;
+  border-radius: 8px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.tl-screen img,
+.tl-screen video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.tl-sub {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  bottom: 7%;
+  text-align: center;
+  color: #fff;
+  font-weight: 600;
+  text-shadow: 0 0 3px #000, 0 0 3px #000, 0 0 3px #000;
+  pointer-events: none;
+}
+.tl-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  user-select: none;
+}
+.tl-ruler {
+  position: relative;
+  height: 22px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.tl-ruler span {
+  position: absolute;
+  top: 3px;
+  font-size: 10px;
+  color: var(--muted);
+  padding-left: 3px;
+  border-left: 1px solid var(--border);
+}
+.tl-track {
+  position: relative;
+  height: 52px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.tl-track.audio {
+  height: 60px;
+}
+.tl-label {
+  position: sticky;
+  left: 0;
+  z-index: 50;
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--panel-2);
+  padding: 1px 4px;
+  border-radius: 0 0 4px 0;
+}
+.tl-item {
+  position: absolute;
+  top: 16px;
+  height: 32px;
+  border-radius: 5px;
+  font-size: 11px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 2px 5px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+}
+.tl-item span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-item.clip {
+  background: var(--accent-soft) center / cover no-repeat;
+  border-color: var(--accent);
+  cursor: grab;
+}
+.tl-item.clip span {
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  border-radius: 3px;
+  padding: 0 3px;
+  width: fit-content;
+  max-width: 100%;
+}
+.tl-item.clip.dragging {
+  opacity: 0.4;
+}
+.tl-item.cue {
+  background: var(--info-soft);
+  border-color: var(--info);
+  cursor: ew-resize;
+}
+.tl-item.aud {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+  cursor: ew-resize;
+}
+.tl-item.sel {
+  outline: 2px solid var(--warn);
+  outline-offset: 1px;
+  z-index: 40 !important;
+}
+.tl-overlap {
+  position: absolute;
+  top: 16px;
+  height: 32px;
+  background: repeating-linear-gradient(45deg, rgba(0, 0, 0, 0.25) 0 4px, transparent 4px 8px);
+  pointer-events: none;
+  z-index: 45;
+}
+.tl-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--err);
+  pointer-events: none;
+  z-index: 60;
+}

@@ -650,3 +650,135 @@ test('HTTP: slideshow from pictures, a subtitle file and a voice-over', { skip: 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('timeline: layout with crossfade, split, auto fit both ways, validation', async () => {
+  const tl = await import('./timeline.ts');
+  const base = { audio: [], subtitles: [], aspectRatio: '16:9', size: 720 as const, fontSize: 18, burnSubtitles: true };
+  const clips = [
+    { id: 'a', src: 'uploads/a.mp4', in: 1, out: 5, duration: 10 },
+    { id: 'b', src: 'uploads/b.png', in: 0, out: 3, duration: 0 },
+    { id: 'c', src: 'uploads/c.mp4', in: 0, out: 2, duration: 2 },
+  ];
+  let p = { ...base, clips, transition: { type: 'none' as const, duration: 0.5 } };
+  assert.deepEqual(tl.layoutClips(p), { starts: [0, 4, 7], total: 9, overlap: 0 });
+  // crossfade overlaps neighbours; capped at half the shortest clip
+  p = { ...p, transition: { type: 'crossfade' as const, duration: 5 } } as never;
+  const lay = tl.layoutClips(p);
+  assert.ok(Math.abs(lay.overlap - 0.99) < 1e-9);
+  assert.ok(Math.abs(lay.total - (9 - 2 * 0.99)) < 1e-9);
+  // split at timeline 2s → clip a becomes 1..3 and 3..5
+  const split = tl.splitClip({ ...p, transition: { type: 'none', duration: 0 } }, 'a', 2, 'a2');
+  assert.deepEqual(split.slice(0, 2).map((c) => [c.id, c.in, c.out]), [['a', 1, 3], ['a2', 3, 5]]);
+  assert.equal(tl.splitClip(p, 'a', 0.05, 'x'), p.clips, 'too close to the edge: no split');
+  // subtitles follow clips
+  const cues = [
+    { id: '1', start: 0, end: 1, text: 'một' },
+    { id: '2', start: 1, end: 2, text: 'hai' },
+    { id: '3', start: 2, end: 3, text: 'ba' },
+    { id: '4', start: 3, end: 4.5, text: 'bốn' },
+  ];
+  const fitted = tl.fitSubtitlesToClips({ ...base, clips, subtitles: cues, transition: { type: 'none', duration: 0 } });
+  assert.deepEqual(fitted.map((c) => [c.start, c.end]), [[0, 4], [4, 7], [7, 9], [9, 10.5]]);
+  // clips follow subtitles: video trimmed but never past its source, image takes any length
+  const sub2 = [
+    { id: '1', start: 0.5, end: 2, text: 'x' },
+    { id: '2', start: 6, end: 8, text: 'y' },
+    { id: '3', start: 15, end: 20, text: 'z' },
+  ];
+  const fc = tl.fitClipsToSubtitles({ ...base, clips, subtitles: sub2, transition: { type: 'none', duration: 0 } });
+  assert.deepEqual(fc.map((c) => [c.in, c.out]), [[1, 7], [0, 9], [0, 2]]);
+  assert.equal(tl.validateProject({ ...base, clips: [], transition: { type: 'none', duration: 0 } }), 'Timeline chưa có clip nào');
+  assert.match(tl.validateProject({ ...base, clips: [{ id: 'x', src: 'a.mp4', in: 0, out: 12, duration: 10 }], transition: { type: 'none', duration: 0 } })!, /vượt quá/);
+  assert.equal(tl.validateProject({ ...base, clips, transition: { type: 'none', duration: 0 } }), null);
+});
+
+test('HTTP: timeline render with trim, a still image, crossfade, music and subtitles', { skip: !hasFfmpeg && 'ffmpeg missing' }, async () => {
+  const { providers, settings, queue, chars } = await setup();
+  const { probe, run } = await import('./providers/local.ts');
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const h = { 'Content-Type': 'application/json', 'X-API-Key': settings.apiKey };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-'));
+  try {
+    const mk = async (name: string, args: string[]) => {
+      const f = path.join(tmp, name);
+      await run('ffmpeg', ['-y', ...args, f]);
+      return { name, data: fs.readFileSync(f).toString('base64') };
+    };
+    const files = [
+      // 4 s video with sound, 640x360
+      await mk('a.mp4', ['-f', 'lavfi', '-i', 'testsrc=s=640x360:d=4:r=25', '-f', 'lavfi', '-i', 'sine=f=300:d=4', '-shortest', '-pix_fmt', 'yuv420p']),
+      // 3 s portrait video without sound
+      await mk('b.mp4', ['-f', 'lavfi', '-i', 'color=c=blue:s=360x640:d=3:r=30', '-pix_fmt', 'yuv420p']),
+      await mk('c.png', ['-f', 'lavfi', '-i', 'color=c=red:s=400x400', '-frames:v', '1']),
+      await mk('music.wav', ['-f', 'lavfi', '-i', 'sine=f=500:d=10']),
+    ];
+    const up = (await (await fetch(`${base}/uploads`, { method: 'POST', headers: h, body: JSON.stringify({ files }) })).json()) as { path: string }[];
+    let r = await fetch(`${base}/probe?path=${encodeURIComponent(up[0].path)}`, { headers: h });
+    const pa = (await r.json()) as { kind: string; duration: number; hasAudio: boolean };
+    assert.equal(pa.kind, 'video');
+    assert.ok(Math.abs(pa.duration - 4) < 0.1 && pa.hasAudio);
+    r = await fetch(`${base}/probe?path=${encodeURIComponent(up[2].path)}`, { headers: h });
+    assert.equal(((await r.json()) as { kind: string }).kind, 'image');
+
+    const project = {
+      clips: [
+        { id: '1', src: up[0].path, in: 1, out: 3.5, duration: 4 },
+        { id: '2', src: up[1].path, in: 0, out: 2, duration: 3, volume: 1 },
+        { id: '3', src: up[2].path, in: 0, out: 2, duration: 0 },
+      ],
+      audio: [{ id: 'm', src: up[3].path, start: 1, in: 2, volume: 0.5, duration: 10 }],
+      subtitles: [
+        { id: 's1', start: 0, end: 2, text: 'Xin chào' },
+        { id: 's2', start: 2, end: 5.5, text: 'Tạm biệt' },
+      ],
+      transition: { type: 'crossfade', duration: 0.5 },
+      aspectRatio: '16:9',
+      size: 720,
+      fontSize: 18,
+      burnSubtitles: true,
+    };
+    r = await fetch(`${base}/timeline/render`, { method: 'POST', headers: h, body: JSON.stringify({ project }) });
+    assert.equal(r.status, 201, await r.clone().text());
+    const { batchId } = (await r.json()) as { batchId: string };
+    await waitBatch(queue, batchId, 90_000);
+    const job = queue.list({ batchId })[0];
+    assert.equal(job.status, 'done', job.error);
+    assert.equal(job.inputs?.length, 4);
+    const [video, srtFile] = job.outputs.map((o) => resolveFile(o, settings.outputDir));
+    const meta = await probe(video);
+    assert.equal(meta.width, 1280);
+    assert.equal(meta.height, 720);
+    // 2.5 + 2 + 2 - 2 × 0.5 crossfade = 5.5 s
+    assert.ok(Math.abs(meta.duration - 5.5) < 0.15, `duration ${meta.duration}`);
+    assert.ok(meta.hasAudio);
+    assert.match(fs.readFileSync(srtFile, 'utf8'), /Tạm biệt/);
+
+    // cut + fade, no subtitles: plain join
+    r = await fetch(`${base}/timeline/render`, {
+      method: 'POST',
+      headers: h,
+      body: JSON.stringify({ project: { ...project, subtitles: [], audio: [], transition: { type: 'fade', duration: 0.3 }, aspectRatio: '9:16' } }),
+    });
+    const b2 = ((await r.json()) as { batchId: string }).batchId;
+    await waitBatch(queue, b2, 90_000);
+    const j2 = queue.list({ batchId: b2 })[0];
+    assert.equal(j2.status, 'done', j2.error);
+    assert.equal(j2.outputs.length, 1);
+    const m2 = await probe(resolveFile(j2.outputs[0], settings.outputDir));
+    assert.deepEqual([m2.width, m2.height], [720, 1280]);
+    assert.ok(Math.abs(m2.duration - 6.5) < 0.15, `duration ${m2.duration}`);
+
+    // bad projects are refused before queueing
+    r = await fetch(`${base}/timeline/render`, { method: 'POST', headers: h, body: JSON.stringify({ project: { ...project, clips: [{ ...project.clips[0], out: 9 }] } }) });
+    assert.equal(r.status, 400);
+    r = await fetch(`${base}/timeline/render`, { method: 'POST', headers: h, body: JSON.stringify({ project: { ...project, clips: [{ ...project.clips[0], src: up[3].path }] } }) });
+    assert.equal(r.status, 400);
+  } finally {
+    server.close();
+    await queue.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

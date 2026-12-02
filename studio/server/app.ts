@@ -9,6 +9,8 @@ import { CATEGORIES, pickLlm, writePrompts, type WriteRequest } from './llm.ts';
 import { composeStory, parseSrt, planStory, type PlanRequest, type RenderRequest } from './story.ts';
 import { composeBatch, type ComposeRequest } from './compose.ts';
 import { maskCredential } from './keypool.ts';
+import { probe } from './providers/local.ts';
+import { validateProject, type TimelineProject } from './timeline.ts';
 import { ProviderError } from './types.ts';
 import { modelsFor } from './providers/registry.ts';
 import { JobQueue } from './queue.ts';
@@ -320,6 +322,73 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     return { batchId, jobs };
   }
 
+  /** Checks a timeline project from the editor / an agent and queues its render as one local job. */
+  function submitTimeline(body: { project?: TimelineProject; label?: string; callbackUrl?: string }) {
+    const p = body.project;
+    if (!p || typeof p !== 'object') throw new HttpError(400, 'Thiếu project');
+    const num = (v: unknown, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
+    const project: TimelineProject = {
+      clips: (Array.isArray(p.clips) ? p.clips : []).map((c, i) => ({ id: String(c.id ?? i), src: String(c.src ?? ''), in: num(c.in), out: num(c.out), duration: num(c.duration), volume: num(c.volume, 1) })),
+      audio: (Array.isArray(p.audio) ? p.audio : []).map((a, i) => ({ id: String(a.id ?? i), src: String(a.src ?? ''), start: num(a.start), in: num(a.in), length: num(a.length), volume: num(a.volume, 1), duration: num(a.duration) })),
+      subtitles: (Array.isArray(p.subtitles) ? p.subtitles : []).map((c, i) => ({ id: String(c.id ?? i), start: num(c.start), end: num(c.end), text: String(c.text ?? '') })),
+      transition: { type: ['fade', 'crossfade'].includes(p.transition?.type) ? p.transition.type : 'none', duration: Math.max(0, Math.min(2, num(p.transition?.duration, 0.5))) },
+      aspectRatio: /^\d{1,2}:\d{1,2}$/.test(p.aspectRatio ?? '') ? p.aspectRatio : '16:9',
+      size: p.size === 720 ? 720 : 1080,
+      fontSize: Math.max(8, Math.min(60, num(p.fontSize, 18))),
+      burnSubtitles: p.burnSubtitles !== false,
+    };
+    const problem = validateProject(project);
+    if (problem) throw new HttpError(400, problem);
+    if (project.audio.length > 50) throw new HttpError(400, 'Tối đa 50 đoạn âm thanh');
+    if (project.subtitles.length > 5000) throw new HttpError(400, 'Tối đa 5000 dòng phụ đề');
+    checkFiles([...project.clips.map((c) => c.src), ...project.audio.map((a) => a.src)]);
+    for (const c of project.clips) if (!/^(image|video)\//.test(mimeOf(c.src))) throw new HttpError(400, `Không phải ảnh/video: ${c.src}`);
+    for (const a of project.audio) if (!/^(audio|video)\//.test(mimeOf(a.src))) throw new HttpError(400, `Không phải tệp âm thanh: ${a.src}`);
+    if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
+    // Files go into the job's inputs once each; the project refers to them by index.
+    const inputs: string[] = [];
+    const idx = (src: string) => {
+      let i = inputs.indexOf(src);
+      if (i < 0) i = inputs.push(src) - 1;
+      return String(i);
+    };
+    const spec: TimelineProject = { ...project, clips: project.clips.map((c) => ({ ...c, src: idx(c.src) })), audio: project.audio.map((a) => ({ ...a, src: idx(a.src) })) };
+    const batchId = `${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${newId(4)}`;
+    const jobs = queue.addBatch([
+      {
+        provider: 'local',
+        model: 'timeline',
+        kind: 'tool' as MediaKind,
+        tool: { op: 'timeline', timeline: spec },
+        prompt: `Timeline ${project.clips.length} clip${project.audio.length ? `, ${project.audio.length} âm thanh` : ''}${project.subtitles.length ? `, ${project.subtitles.length} dòng phụ đề` : ''}`,
+        params: {},
+        refs: [],
+        inputs,
+        deps: [],
+        characters: [],
+        batchId,
+        index: 0,
+        label: body.label ?? 'Timeline',
+        callbackUrl: body.callbackUrl,
+      },
+    ]);
+    return { batchId, jobs };
+  }
+
+  /** Length / size of a stored file, for the editor. Images report duration 0. */
+  async function probeFile(p: string) {
+    checkFiles([p]);
+    const mime = mimeOf(p);
+    if (mime.startsWith('image/')) return { path: p, kind: 'image', duration: 0, width: 0, height: 0, hasAudio: false };
+    if (!/^(audio|video)\//.test(mime)) throw new HttpError(400, 'Không phải ảnh/video/âm thanh');
+    try {
+      const info = await probe(resolveFile(p, settings.outputDir));
+      return { path: p, kind: mime.startsWith('audio/') ? 'audio' : 'video', ...info };
+    } catch (e) {
+      throw new HttpError(400, `Không đọc được tệp: ${(e as Error).message}`);
+    }
+  }
+
   // ---------- callbacks (webhook push) ----------
 
   async function postCallback(url: string, payload: unknown) {
@@ -392,6 +461,8 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   ui.post('/batches', wrap((req, res) => res.status(201).json(submit(req.body))));
   ui.post('/tools', wrap((req, res) => res.status(201).json(submitTool(req.body))));
   ui.post('/slideshow', wrap((req, res) => res.status(201).json(submitSlideshow(req.body ?? {}))));
+  ui.post('/timeline/render', wrap((req, res) => res.status(201).json(submitTimeline(req.body ?? {}))));
+  ui.get('/probe', wrap(async (req, res) => res.json(await probeFile(String(req.query.path ?? '')))));
   ui.post('/queue/:action', (req, res) => {
     const a = req.params.action;
     if (a === 'run') queue.run();
@@ -538,6 +609,14 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
       res.status(201).json({ batchId: r.batchId, statusUrl: `/api/v1/batches/${r.batchId}`, jobs: r.jobs.map((j) => publicJob(j)) });
     }),
   );
+  v1.post(
+    '/timeline/render',
+    wrap((req, res) => {
+      const r = submitTimeline(req.body ?? {});
+      res.status(201).json({ batchId: r.batchId, statusUrl: `/api/v1/batches/${r.batchId}`, jobs: r.jobs.map((j) => publicJob(j)) });
+    }),
+  );
+  v1.get('/probe', wrap(async (req, res) => res.json(await probeFile(String(req.query.path ?? '')))));
   v1.get('/batches/:id', (req, res) => {
     const jobs = queue.list({ batchId: req.params.id });
     if (!jobs.length) return fail(res, 404, 'không thấy lô');

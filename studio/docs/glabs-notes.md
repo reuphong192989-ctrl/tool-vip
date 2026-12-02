@@ -101,7 +101,7 @@ VIP Studio đã có: hàng đợi dạng đồ thị phụ thuộc, ba chế đ�
 - **B. Story Machine bản đầu: xong (02/12/2026).** Trang riêng và `POST /api/v1/story/plan|render`. Nguồn: chủ đề, kịch bản (giữ nguyên lời), `.srt` (20 dòng mỗi lần gọi LLM, kèm 3 dòng trước làm ngữ cảnh). Storyboard sửa được; dựng bằng ảnh → video, nối cảnh hoặc chỉ video; ghép; chèn phụ đề theo độ dài thật của clip, xuất kèm `.srt`. Chưa có: nhạc nền, lồng tiếng (chờ Voice Studio), khớp thời lượng clip với lời đọc.
 
 - **E. Slideshow theo SRT: xong (02/12/2026).** Tab trong Công cụ video và `POST /api/v1/slideshow`; ảnh hoặc clip, lời đọc/nhạc, 5 kiểu chuyển động + xen kẽ, mờ dần, 4 tỷ lệ, 720p/1080p, chèn phụ đề và xuất kèm `.srt`. Upload nhận thêm `.mp3 .wav .m4a .aac .ogg`. Chưa có: overlay (logo, khung), chọn font và màu phụ đề.
-- **D. Timeline: chưa làm.**
+- **D. Timeline: xong (02/12/2026).** Trang Timeline và `POST /api/v1/timeline/render`, `GET /api/v1/probe`. Một track video (clip cắt đầu/cuối, ảnh tĩnh, tách, kéo thả, âm lượng), track phụ đề, nhiều đoạn âm thanh; khớp phụ đề ↔ clip hai chiều; xem trước, hoàn tác, lưu/mở `.json`, lấy clip từ một lô đã tạo; xuất cắt thẳng / mờ qua đen / crossfade. Chưa có: nhiều track video chồng, chữ và logo đè hình, xuất dự án CapCut, crossfade trong bản xem trước.
 
 ## Đề xuất thứ tự làm
 

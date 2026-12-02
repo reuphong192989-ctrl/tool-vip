@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { cuesFromDurations, parseSrt, toSrt, type Cue } from '../story.ts';
 import { mimeOf } from '../store.ts';
+import { clipLength, layoutClips, validateProject, type TimelineProject } from '../timeline.ts';
 import { ProviderError, type GenContext, type GenOutput, type ProviderAdapter, type SlideshowSpec, type ToolSpec } from '../types.ts';
 
 /** Video tools on the local machine through ffmpeg. They run in the same queue as AI jobs. */
@@ -229,6 +230,122 @@ async function slideshow(files: string[], spec: SlideshowSpec, ctx: GenContext):
   return outputs;
 }
 
+/**
+ * Renders a timeline project: every clip is first encoded to the same size / fps / audio format (images become
+ * still clips), then the segments are joined (cut, fade through black, or crossfade), and finally the music /
+ * voice-over tracks are mixed in and the subtitles burned. Writes the mp4 and, when there are subtitles, the .srt.
+ */
+async function renderTimeline(files: string[], p: TimelineProject, ctx: GenContext): Promise<GenOutput[]> {
+  const problem = validateProject(p);
+  if (problem) throw new ProviderError('invalid', problem);
+  const fileOf = (src: string) => {
+    const f = files[Number(src)];
+    if (!f) throw new ProviderError('invalid', `Thiếu tệp đầu vào #${src}`);
+    return f;
+  };
+  const { W, H } = frameSize(p.aspectRatio, p.size === 720 ? 720 : 1080);
+  const FPS = 30;
+  const dir = path.join(ctx.tmpDir, `timeline-${Date.now()}`);
+  await fs.mkdir(dir, { recursive: true });
+  const fadeD = p.transition.type === 'fade' ? Math.max(0, Math.min(2, p.transition.duration)) : 0;
+
+  // 1. Normalise every clip.
+  const parts: string[] = [];
+  for (const [i, c] of p.clips.entries()) {
+    const src = fileOf(c.src);
+    const isImage = mimeOf(src).startsWith('image/');
+    const len = clipLength(c);
+    const info = isImage ? { hasAudio: false } : await probe(src, ctx.signal);
+    const args = ['-y'];
+    if (isImage) args.push('-loop', '1', '-t', len.toFixed(3), '-i', src);
+    else args.push('-ss', c.in.toFixed(3), '-t', len.toFixed(3), '-i', src);
+    if (!info.hasAudio) args.push('-f', 'lavfi', '-t', len.toFixed(3), '-i', 'anullsrc=r=48000:cl=stereo');
+    const f = Math.min(fadeD, len / 3);
+    let vf = `scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${FPS}`;
+    let af = `aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${Math.max(0, Math.min(2, c.volume ?? 1))}`;
+    if (f > 0) {
+      const out = (len - f).toFixed(3);
+      vf += `,fade=t=in:st=0:d=${f.toFixed(3)},fade=t=out:st=${out}:d=${f.toFixed(3)}`;
+      af += `,afade=t=in:st=0:d=${f.toFixed(3)},afade=t=out:st=${out}:d=${f.toFixed(3)}`;
+    }
+    vf += ',format=yuv420p';
+    const part = path.join(dir, `part-${String(i).padStart(4, '0')}.mp4`);
+    args.push('-map', '0:v:0', '-map', info.hasAudio ? '0:a:0' : '1:a:0', '-vf', vf, '-af', af, '-t', len.toFixed(3));
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-r', String(FPS), '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', part);
+    await run(FFMPEG, args, ctx.signal);
+    parts.push(part);
+    ctx.progress(((i + 1) / p.clips.length) * 0.7);
+  }
+
+  // 2. Join.
+  const { starts, total, overlap } = layoutClips(p);
+  const joined = path.join(dir, 'joined.mp4');
+  if (parts.length === 1) {
+    await fs.copyFile(parts[0], joined);
+  } else if (overlap > 0) {
+    const args = ['-y'];
+    for (const part of parts) args.push('-i', part);
+    const g: string[] = [];
+    let v = '[0:v]';
+    let a = '[0:a]';
+    for (let k = 1; k < parts.length; k++) {
+      const last = k === parts.length - 1;
+      const vo = last ? '[vout]' : `[v${k}]`;
+      const ao = last ? '[aout]' : `[a${k}]`;
+      g.push(`${v}[${k}:v]xfade=transition=fade:duration=${overlap.toFixed(3)}:offset=${starts[k].toFixed(3)}${vo}`);
+      g.push(`${a}[${k}:a]acrossfade=d=${overlap.toFixed(3)}${ao}`);
+      v = vo;
+      a = ao;
+    }
+    await fs.writeFile(path.join(dir, 'xfade.txt'), g.join(';\n'));
+    args.push('-filter_complex_script', 'xfade.txt', '-map', '[vout]', '-map', '[aout]');
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', joined);
+    await run(FFMPEG, args, ctx.signal, { cwd: dir });
+  } else {
+    await fs.writeFile(path.join(dir, 'list.txt'), parts.map((x) => `file '${path.basename(x)}'`).join('\n'));
+    await run(FFMPEG, ['-y', '-f', 'concat', '-safe', '0', '-i', 'list.txt', '-c', 'copy', joined], ctx.signal, { cwd: dir });
+  }
+  ctx.progress(0.85);
+
+  // 3. Mix the audio tracks, burn subtitles.
+  const cues = (p.subtitles ?? []).filter((c) => c.text.trim() && c.start < total).map((c) => ({ start: c.start, end: Math.min(c.end, total), text: c.text }));
+  const audio = (p.audio ?? []).filter((a) => a.start < total);
+  const args = ['-y', '-i', joined];
+  const g: string[] = [];
+  const mix = ['[0:a]'];
+  for (const [k, a] of audio.entries()) {
+    args.push('-i', fileOf(a.src));
+    const trim = `atrim=start=${Math.max(0, a.in ?? 0).toFixed(3)}${a.length ? `:duration=${a.length.toFixed(3)}` : ''}`;
+    const ms = Math.round(a.start * 1000);
+    g.push(`[${k + 1}:a]${trim},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume=${Math.max(0, Math.min(2, a.volume))},adelay=${ms}|${ms}[m${k}]`);
+    mix.push(`[m${k}]`);
+  }
+  if (audio.length) g.push(`${mix.join('')}amix=inputs=${mix.length}:duration=first:normalize=0[aout]`);
+  const burn = p.burnSubtitles && cues.length > 0;
+  if (burn) {
+    await fs.writeFile(path.join(dir, 'subs.srt'), toSrt(cues), 'utf8');
+    g.push(`[0:v]subtitles=subs.srt:charenc=UTF-8:force_style='${SUB_STYLE(Math.max(8, Math.min(60, Math.round(p.fontSize || 18))))}'[vout]`);
+  }
+  if (g.length) {
+    await fs.writeFile(path.join(dir, 'final.txt'), g.join(';\n'));
+    args.push('-filter_complex_script', 'final.txt');
+  }
+  args.push('-map', burn ? '[vout]' : '0:v', '-map', audio.length ? '[aout]' : '0:a');
+  args.push(...(burn ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p'] : ['-c:v', 'copy']));
+  args.push(...(audio.length ? ['-c:a', 'aac', '-b:a', '192k'] : ['-c:a', 'copy']));
+  const out = path.join(ctx.tmpDir, `timeline-${Date.now()}.mp4`);
+  args.push('-t', total.toFixed(3), '-movflags', '+faststart', out);
+  await run(FFMPEG, args, ctx.signal, { cwd: dir });
+  const outputs: GenOutput[] = [{ filePath: out, mimeType: 'video/mp4' }];
+  if (cues.length) {
+    const srtOut = path.join(ctx.tmpDir, `timeline-${Date.now()}.srt`);
+    await fs.writeFile(srtOut, toSrt(cues), 'utf8');
+    outputs.push({ filePath: srtOut, mimeType: 'application/x-subrip' });
+  }
+  ctx.progress(1);
+  return outputs;
+}
+
 export const localProvider: ProviderAdapter = {
   id: 'local',
   label: 'Công cụ video trên máy (ffmpeg)',
@@ -240,6 +357,7 @@ export const localProvider: ProviderAdapter = {
     { id: 'frames', label: 'Xuất khung hình', kind: 'tool' },
     { id: 'subtitles', label: 'Chèn phụ đề', kind: 'tool' },
     { id: 'slideshow', label: 'Slideshow theo phụ đề', kind: 'tool' },
+    { id: 'timeline', label: 'Xuất timeline', kind: 'tool' },
   ],
   async generate(req, ctx) {
     const files = req.inputFiles ?? [];
@@ -261,6 +379,9 @@ export const localProvider: ProviderAdapter = {
         return subtitles(files, req.tool!, ctx);
       case 'slideshow':
         return slideshow(files, req.tool?.slideshow ?? {}, ctx);
+      case 'timeline':
+        if (!req.tool?.timeline) throw new ProviderError('invalid', 'Thiếu dự án timeline');
+        return renderTimeline(files, req.tool.timeline, ctx);
       default:
         throw new ProviderError('invalid', `Công cụ không hỗ trợ: ${op}`);
     }

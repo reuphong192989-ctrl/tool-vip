@@ -1,3 +1,4 @@
+import type { TimelineProject } from './timeline.ts';
 // Shared types for the studio server.
 
 export type MediaKind = 'image' | 'video' | 'tool';
@@ -44,8 +45,10 @@ export interface SlideshowSpec {
 }
 
 export interface ToolSpec {
-  op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'subtitles' | 'slideshow';
+  op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'subtitles' | 'slideshow' | 'timeline';
   slideshow?: SlideshowSpec;
+  /** timeline: the project; every clip/audio `src` is the index (as text) of its file in the job's inputs. */
+  timeline?: TimelineProject;
   /** slice: segment length in seconds. frames: one frame every N seconds. */
   everySeconds?: number;
   /** subtitles: one line per clip, shown for that clip's real duration. */
