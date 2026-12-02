@@ -1053,3 +1053,122 @@ test('HTTP: slice by parts and ranges, frames by count and scene, join with trim
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('workflow: socket rules, layout, compile batches into jobs and dependencies', async () => {
+  const w = await import('./workflow.ts');
+  const { compileWorkflow } = await import('./workflowRun.ts');
+  const { providers, settings, chars } = await setup();
+  const { modelsFor } = await import('./providers/registry.ts');
+  const findModel = (p: string, m: string) => (providers.get(p) ? modelsFor(providers.get(p)!, settings).find((x) => x.id === m) : undefined);
+  const node = (id: string, type: string, data: Record<string, unknown> = {}) => ({ id, type, x: 0, y: 0, data }) as never;
+  const e = (id: string, a: string, as: string, b: string, bs: string) => ({ id, from: { node: a, socket: as }, to: { node: b, socket: bs } });
+  let wf: import('./workflow.ts').Workflow = {
+    version: 1,
+    nodes: [
+      node('p', 'batch_prompt', { text: 'một con mèo\nmột con chó\n\n' }),
+      node('r', 'reference', { files: ['uploads/ref.png'] }),
+      node('img', 'gen_image', { provider: 'mock', model: 'mock-image', prompt: 'phong cách Pixar', params: { aspectRatio: '16:9' } }),
+      node('vid', 'gen_video', { provider: 'mock', model: 'mock-video', params: { durationSeconds: 2, count: 3 } }),
+      node('last', 'frame_extract'),
+      node('vid2', 'gen_video', { provider: 'mock', model: 'mock-video', prompt: 'tiếp tục' }),
+      node('j', 'join', { transition: 'crossfade', trimEnd: 0.2 }),
+    ],
+    edges: [e('1', 'p', 'text', 'img', 'prompt'), e('2', 'r', 'image', 'img', 'refs'), e('3', 'img', 'image', 'vid', 'first'), e('4', 'p', 'text', 'vid', 'prompt'), e('5', 'vid', 'video', 'last', 'video'), e('6', 'last', 'image', 'vid2', 'first'), e('7', 'vid', 'video', 'j', 'videos'), e('8', 'vid2', 'video', 'j', 'videos')],
+  };
+  assert.deepEqual(w.validateWorkflow(wf), []);
+  assert.match(w.canConnect(wf, { node: 'j', socket: 'video' }, { node: 'vid', socket: 'first' })!, /video vào image/);
+  assert.match(w.canConnect(wf, { node: 'vid2', socket: 'video' }, { node: 'last', socket: 'video' })!, /vòng/);
+  assert.equal(w.canConnect(wf, { node: 'r', socket: 'image' }, { node: 'vid2', socket: 'refs' }), null);
+  // a single input replaces its wire
+  const re = w.connect(wf, { node: 'r', socket: 'image' }, { node: 'vid', socket: 'first' }, 'x');
+  assert.deepEqual(re.edges.filter((x) => x.to.node === 'vid' && x.to.socket === 'first').map((x) => x.id), ['x']);
+  assert.deepEqual(w.nodesFor('video', 'input').sort(), ['frame_extract', 'join', 'upscale_video']);
+  const pos = w.autoLayout(wf);
+  assert.ok(pos.p.x < pos.img.x && pos.img.x < pos.vid.x && pos.vid.x < pos.last.x && pos.last.x < pos.vid2.x && pos.vid2.x < pos.j.x);
+
+  const c = await compileWorkflow(wf, { batchId: 'B', label: 'WF', chars, findModel });
+  assert.deepEqual(c.items, { p: 2, r: 1, img: 2, vid: 2, last: 2, vid2: 2, j: 1 });
+  const byTag = (t: string) => c.jobs.find((j) => j.tag === t)!;
+  assert.equal(c.jobs.length, 7);
+  assert.equal(byTag('img#1').prompt, 'một con chó phong cách Pixar');
+  assert.deepEqual(byTag('img#0').refs, ['uploads/ref.png']);
+  assert.deepEqual(byTag('vid#1').deps, [{ jobId: byTag('img#1').tempId, use: 'firstFrame' }]);
+  assert.equal(byTag('vid#1').params.count, undefined, 'one clip per video job');
+  assert.deepEqual(byTag('vid2#0').deps, [{ jobId: byTag('vid#0').tempId, use: 'firstFrame', transform: 'lastFrame' }]);
+  assert.deepEqual(
+    byTag('j#0').deps.map((d) => d.jobId),
+    ['vid#0', 'vid#1', 'vid2#0', 'vid2#1'].map((t) => byTag(t).tempId),
+  );
+  assert.equal(byTag('j#0').tool?.join?.transition, 'crossfade');
+
+  // locked node reuses its files; mismatched batches and missing prompts are refused
+  const locked = { ...wf, nodes: wf.nodes.map((n) => (n.id === 'img' ? { ...n, locked: true, result: [['output/a.png'], ['output/b.png']] } : n)) };
+  const c2 = await compileWorkflow(locked, { batchId: 'B', label: 'WF', chars, findModel });
+  assert.equal(c2.jobs.filter((j) => j.kind === 'image').length, 0);
+  assert.equal(c2.jobs.find((j) => j.tag === 'vid#1')!.firstFrame, 'output/b.png');
+  wf = { ...wf, nodes: [...wf.nodes, node('p3', 'batch_prompt', { text: 'a\nb\nc' })], edges: [...wf.edges, e('9', 'p3', 'text', 'vid2', 'prompt')] };
+  await assert.rejects(compileWorkflow(wf, { batchId: 'B', label: 'WF', chars, findModel }), /số mục khác nhau \(2 và 3\)|số mục khác nhau \(3 và 2\)/);
+  await assert.rejects(
+    compileWorkflow({ version: 1, nodes: [node('g', 'gen_image', { provider: 'mock', model: 'mock-image' })], edges: [] }, { batchId: 'B', label: 'WF', chars, findModel }),
+    /chưa có prompt/,
+  );
+  await assert.rejects(
+    compileWorkflow({ version: 1, nodes: [node('g', 'gen_image', { provider: 'mock', model: 'mock-video', prompt: 'x' })], edges: [] }, { batchId: 'B', label: 'WF', chars, findModel }),
+    /không phải model image/,
+  );
+  // prompt writer: several prompts behave like a batch
+  const pw = await compileWorkflow(
+    {
+      version: 1,
+      nodes: [node('w', 'prompt_writer', { idea: 'biển', count: 3 }), node('t', 'tts', { provider: 'mock', model: 'mock-tts', voice: 'Cao' })],
+      edges: [e('1', 'w', 'text', 't', 'text')],
+    },
+    { batchId: 'B', label: 'WF', chars, findModel, writePrompts: async (r) => Array.from({ length: r.count }, (_, i) => `${r.idea} ${i}`) },
+  );
+  assert.deepEqual(pw.jobs.map((j) => [j.kind, j.prompt, j.params.voice]), [['audio', 'biển 0', 'Cao'], ['audio', 'biển 1', 'Cao'], ['audio', 'biển 2', 'Cao']]);
+});
+
+test('HTTP: workflow dry run and run end to end', { skip: !hasFfmpeg && 'ffmpeg missing' }, async () => {
+  const { providers, settings, queue, chars } = await setup();
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const h = { 'Content-Type': 'application/json', 'X-API-Key': settings.apiKey };
+  try {
+    const workflow = {
+      version: 1,
+      name: 'Thử workflow',
+      nodes: [
+        { id: 'p', type: 'batch_prompt', x: 0, y: 0, data: { text: 'mèo\nchó' } },
+        { id: 'img', type: 'gen_image', x: 0, y: 0, data: { provider: 'mock', model: 'mock-image' } },
+        { id: 'vid', type: 'gen_video', x: 0, y: 0, data: { provider: 'mock', model: 'mock-video', params: { durationSeconds: 2 } } },
+        { id: 'j', type: 'join', x: 0, y: 0, data: {} },
+      ],
+      edges: [
+        { id: '1', from: { node: 'p', socket: 'text' }, to: { node: 'img', socket: 'prompt' } },
+        { id: '2', from: { node: 'p', socket: 'text' }, to: { node: 'vid', socket: 'prompt' } },
+        { id: '3', from: { node: 'img', socket: 'image' }, to: { node: 'vid', socket: 'first' } },
+        { id: '4', from: { node: 'vid', socket: 'video' }, to: { node: 'j', socket: 'videos' } },
+      ],
+    };
+    let r = await fetch(`${base}/workflow/run`, { method: 'POST', headers: h, body: JSON.stringify({ workflow, dryRun: true }) });
+    assert.deepEqual(await r.json(), { jobs: 5, kinds: { image: 2, video: 2, tool: 1 }, items: { p: 2, img: 2, vid: 2, j: 1 } });
+    r = await fetch(`${base}/workflow/run`, { method: 'POST', headers: h, body: JSON.stringify({ workflow }) });
+    assert.equal(r.status, 200, await r.clone().text());
+    const { batchId, jobs } = (await r.json()) as { batchId: string; jobs: { tag: string }[] };
+    assert.deepEqual(jobs.map((j) => j.tag), ['img#0', 'img#1', 'vid#0', 'vid#1', 'j#0']);
+    await waitBatch(queue, batchId, 90_000);
+    const list = queue.list({ batchId });
+    assert.ok(list.every((j) => j.status === 'done'), JSON.stringify(list.map((j) => [j.tag, j.status, j.error])));
+    assert.equal(list.find((j) => j.tag === 'j#0')!.label, 'Thử workflow');
+    r = await fetch(`${base}/workflow/run`, { method: 'POST', headers: h, body: JSON.stringify({ workflow: { ...workflow, edges: workflow.edges.slice(1) } }) });
+    assert.equal(r.status, 400);
+    assert.match(((await r.json()) as { error: string }).error, /chưa có prompt/);
+    r = await fetch(`${base}/workflow/run`, { method: 'POST', headers: h, body: JSON.stringify({ workflow: { ...workflow, nodes: [...workflow.nodes, { id: 'x', type: 'reference', x: 0, y: 0, data: { files: ['uploads/nope.png'] } }] } }) });
+    assert.equal(r.status, 400);
+  } finally {
+    server.close();
+    await queue.close();
+  }
+});

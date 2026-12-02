@@ -116,6 +116,8 @@ export interface JobInput {
   label?: string;
   callbackUrl?: string;
   priority?: number;
+  /** Free label linking a job to where it came from, e.g. a workflow node: "<nodeId>#<item>". */
+  tag?: string;
 }
 
 export interface Job extends JobInput {

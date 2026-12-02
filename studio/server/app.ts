@@ -13,6 +13,8 @@ import { hasRealesrgan, probe, REALESRGAN_MODELS } from './providers/local.ts';
 import { validateProject, type TimelineProject } from './timeline.ts';
 import { composeVoice, type VoiceRequest } from './voice.ts';
 import { sliceRanges, type SliceSpec } from './cuts.ts';
+import { compileWorkflow } from './workflowRun.ts';
+import type { Workflow } from './workflow.ts';
 import { ProviderError } from './types.ts';
 import { modelsFor } from './providers/registry.ts';
 import { JobQueue } from './queue.ts';
@@ -208,6 +210,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     outputs: j.outputs,
     ...(base ? { outputUrls: j.outputs.map((o) => fileUrl(o, base)) } : {}),
     deps: j.deps,
+    ...(j.tag ? { tag: j.tag } : {}),
     createdAt: j.createdAt,
     startedAt: j.startedAt,
     finishedAt: j.finishedAt,
@@ -474,6 +477,47 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     }
   }
 
+  /** Workflow canvas: compile the graph (prompt writer nodes call the LLM now) and queue it as one batch. */
+  const runWorkflow = (req: Request, res: Response) =>
+    withLlm(req, res, async (deps) => {
+      const body = (req.body ?? {}) as { workflow?: Workflow; dryRun?: boolean; callbackUrl?: string };
+      const wf = body.workflow;
+      if (!wf || !Array.isArray(wf.nodes)) throw new HttpError(400, 'Thiếu workflow');
+      if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
+      const files = wf.nodes.flatMap((n) => [...(Array.isArray(n.data?.files) ? (n.data.files as string[]) : []), ...(n.locked ? (n.result ?? []).flat() : [])]);
+      checkFiles(files);
+      const batchId = `${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${newId(4)}`;
+      let compiled;
+      try {
+        compiled = await compileWorkflow(wf, {
+          batchId,
+          label: String(wf.name ?? '').trim().slice(0, 80) || 'Workflow',
+          chars: characters,
+          callbackUrl: body.callbackUrl,
+          findModel: (provider, model) => {
+            const p = providers.get(provider);
+            return p ? modelsFor(p, settings).find((m) => m.id === model) : undefined;
+          },
+          writePrompts: body.dryRun
+            ? undefined
+            : async (r) => (await writePrompts({ ideas: r.idea, mode: 'variants', count: r.count, target: r.target, category: r.category, lang: r.lang === 'same' ? 'same' : 'en', refs: r.images }, deps)).prompts,
+        });
+      } catch (e) {
+        if (e instanceof ProviderError || e instanceof HttpError) throw e;
+        throw new HttpError(400, (e as Error).message);
+      }
+      const kinds: Record<string, number> = {};
+      for (const j of compiled.jobs) kinds[j.kind] = (kinds[j.kind] ?? 0) + 1;
+      if (body.dryRun) return { jobs: compiled.jobs.length, kinds, items: compiled.items };
+      let jobs;
+      try {
+        jobs = queue.addBatch(compiled.jobs);
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      return { batchId, statusUrl: `/api/v1/batches/${batchId}`, kinds, items: compiled.items, jobs: jobs.map((j) => publicJob(j)) };
+    });
+
   // ---------- callbacks (webhook push) ----------
 
   async function postCallback(url: string, payload: unknown) {
@@ -546,6 +590,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   ui.post('/batches', wrap((req, res) => res.status(201).json(submit(req.body))));
   ui.post('/tools', wrap((req, res) => res.status(201).json(submitTool(req.body))));
   ui.post('/slideshow', wrap((req, res) => res.status(201).json(submitSlideshow(req.body ?? {}))));
+  ui.post('/workflow/run', wrap(runWorkflow));
   ui.post('/voice', wrap((req, res) => res.status(201).json(submitVoice(req.body ?? {}))));
   ui.post('/timeline/render', wrap((req, res) => res.status(201).json(submitTimeline(req.body ?? {}))));
   ui.get('/probe', wrap(async (req, res) => res.json(await probeFile(String(req.query.path ?? '')))));
@@ -707,6 +752,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
       res.status(201).json({ batchId: r.batchId, statusUrl: `/api/v1/batches/${r.batchId}`, jobs: r.jobs.map((j) => publicJob(j)) });
     }),
   );
+  v1.post('/workflow/run', wrap(runWorkflow));
   v1.post(
     '/voice',
     wrap((req, res) => {

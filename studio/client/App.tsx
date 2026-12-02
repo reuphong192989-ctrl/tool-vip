@@ -7,12 +7,14 @@ import { CharactersPage } from './pages/Characters.tsx';
 import { ToolsPage } from './pages/Tools.tsx';
 import { TimelinePage } from './pages/Timeline.tsx';
 import { VoicePage } from './pages/Voice.tsx';
+import { WorkflowPage } from './pages/Workflow.tsx';
 import { SettingsPage } from './pages/Settings.tsx';
 
-type Page = 'generate' | 'story' | 'voice' | 'timeline' | 'queue' | 'characters' | 'tools' | 'settings';
+type Page = 'generate' | 'workflow' | 'story' | 'voice' | 'timeline' | 'queue' | 'characters' | 'tools' | 'settings';
 
 const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: 'generate', label: 'Tạo hàng loạt', icon: '✦' },
+  { id: 'workflow', label: 'Workflow', icon: '⛓' },
   { id: 'story', label: 'Story Machine', icon: '▤' },
   { id: 'voice', label: 'Voice Studio', icon: '♪' },
   { id: 'timeline', label: 'Timeline', icon: '▭' },
@@ -95,6 +97,8 @@ export function App() {
             <div className="empty">Đang tải…</div>
           ) : page === 'generate' ? (
             <GeneratePage />
+          ) : page === 'workflow' ? (
+            <WorkflowPage />
           ) : page === 'story' ? (
             <StoryPage />
           ) : page === 'voice' ? (
