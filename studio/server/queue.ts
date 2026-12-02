@@ -197,6 +197,23 @@ export class JobQueue extends EventEmitter {
     return removed;
   }
 
+  /**
+   * Reorder queued/waiting jobs: 'top' runs them before everything else still in line, 'bottom' after.
+   * Order inside the given ids is kept. Running and finished jobs are not touched.
+   */
+  move(ids: string[], to: 'top' | 'bottom') {
+    const movable = ids.map((id) => this.jobs.get(id)).filter((j): j is Job => !!j && (j.status === 'queued' || j.status === 'waiting'));
+    if (!movable.length) return [];
+    const others = [...this.jobs.values()].filter((j) => !TERMINAL.has(j.status) && !movable.includes(j)).map((j) => j.priority ?? 0);
+    const edge = to === 'top' ? Math.max(0, ...others) + movable.length : Math.min(0, ...others) - 1;
+    movable.forEach((j, i) => {
+      j.priority = edge - i;
+      this.changed(j);
+    });
+    this.kick();
+    return movable.map((j) => j.id);
+  }
+
   state() {
     return { paused: this.paused, counts: this.counts(), credentials: this.credentialStatus() };
   }
@@ -242,6 +259,7 @@ export class JobQueue extends EventEmitter {
       if (j.status !== 'waiting') continue;
       const parents = j.deps.map((d) => this.jobs.get(d.jobId));
       if (parents.some((p) => !p || p.status === 'failed' || p.status === 'canceled')) {
+        j.errorKind = 'dependency';
         this.finish(j, 'failed', DEP_FAILED);
       } else if (parents.every((p) => p!.status === 'done')) {
         j.status = 'queued';

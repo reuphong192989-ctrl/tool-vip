@@ -33,10 +33,10 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
   - *Nối cảnh*: cảnh N bắt đầu từ khung hình cuối của cảnh N-1.
   - Tuỳ chọn tự ghép tất cả video thành một file.
 - **Thẻ trong dòng** ghi đè thiết lập chung: `[8s]` `[9:16]` `[x3]` `[seed:42]` `[1080p]` `[no: chữ, logo]`.
-- **Nhập** `.txt` (mỗi dòng một prompt, `#` là ghi chú) hoặc `.csv` (cột `prompt`, tuỳ chọn `aspect`, `duration`, `seed`, `count`).
+- **Nhập** `.txt` (mỗi dòng một prompt, `#` là ghi chú) `.csv` hoặc Excel `.xlsx` (trang tính đầu tiên; cột `prompt`, tuỳ chọn `aspect`, `duration`, `seed`, `count`).
 - **Ảnh tham chiếu theo dòng**: đặt tên `1.png`, `02_b.jpg`, `scene-3.webp`… rồi kéo cả thư mục vào. Ảnh trùng nội dung chỉ lưu một lần.
 - **Nhân vật**: gõ `@tên` trong prompt, studio gắn ảnh tham chiếu và bản mô tả cố định (thêm giọng nói cho video).
-- **Hàng đợi**: Chạy / Tạm dừng / Dừng, chạy lại, hủy, xem nhật ký từng job, cập nhật trực tiếp qua SSE. Khởi động lại không mất việc.
+- **Hàng đợi**: Chạy / Tạm dừng / Dừng, chạy lại, hủy, đưa job đã chọn **lên đầu / xuống cuối** (bộ lọc *Chờ* hiện đúng thứ tự sẽ chạy), xem nhật ký từng job, cập nhật trực tiếp qua SSE. Khởi động lại không mất việc.
 - **Công cụ video (ffmpeg)**: ghép (tự căn kích thước, chèn tiếng im lặng), chia đoạn, xuất khung hình, lấy khung cuối.
 - **Webhook API** cho n8n, Make, Zapier, script, AI agent, có callback chủ động.
 
@@ -66,10 +66,11 @@ Có sẵn:
 
 ## Webhook API
 
-Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <key>`); key xem ở trang Cài đặt.
+Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <key>`); key xem ở trang Cài đặt. Riêng `/api/v1/health` không cần key.
 
 | Method | Đường dẫn | |
 |---|---|---|
+| `GET` | `/api/v1/health` | `{ "ok": true, "app": "vip-studio", "version", "api": "v1" }`. Không cần key |
 | `POST` | `/api/v1/batches` | Gửi một lô (cùng định dạng với giao diện, xem bên dưới) |
 | `GET` | `/api/v1/batches/:id` | `finished`, `counts`, các job kèm `outputUrls` |
 | `GET` | `/api/v1/jobs/:id` | Một job |
@@ -78,7 +79,8 @@ Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <ke
 | `POST` | `/api/v1/tools` | `{ "op": "concat|slice|frames|lastFrame", "inputs": [...], "everySeconds" }` |
 | `GET/POST` | `/api/v1/characters` | |
 | `POST` | `/api/v1/queue/run|pause|stop` | |
-| `GET` | `/api/v1/models` | Nhà cung cấp và model |
+| `GET` | `/api/v1/models` | Nhà cung cấp và năng lực từng model, xem bên dưới |
+| `POST` | `/api/v1/jobs/move` | `{ "ids": [...], "to": "top" \| "bottom" }`: job đang chờ chạy trước / sau mọi job khác, giữ thứ tự trong `ids` |
 | `GET` | `/api/v1/files/<path>` | Tải tệp kết quả |
 
 ```json
@@ -93,12 +95,47 @@ Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <ke
 }
 ```
 
+### Năng lực model (`GET /api/v1/models`)
+
+Mỗi nhà cung cấp: `id`, `label`, `available` (kèm `reason`: `disabled` hoặc `no_credentials` khi không chạy được), `credentialCount`, `concurrency`, `models`. Mỗi model:
+
+| Trường | Ý nghĩa |
+|---|---|
+| `kind` | `image` hoặc `video` |
+| `modes` | Ảnh: `text`, `refs`. Video: `text`, `firstFrame`, `firstLastFrame`, `refs` |
+| `maxRefs` | Số ảnh tham chiếu tối đa (`0` = không nhận). Thừa thì studio dùng các ảnh đầu và ghi vào nhật ký job |
+| `referenceBinding` | `position`: ảnh gửi theo thứ tự. `@tên` nhân vật thêm ảnh và mô tả của nhân vật vào prompt |
+| `aspectRatios`, `durations`, `resolutions`, `imageSizes` | Giá trị nhận được (thiếu = để nhà cung cấp tự quyết) |
+
+### Mã lỗi
+
+Mọi lỗi HTTP trả `{ "error": "<thông báo>", "code": "<mã>" }`:
+
+| `code` | HTTP | Khi nào |
+|---|---|---|
+| `invalid_request` | 400 | Body sai, model không có, tệp tham chiếu không thấy |
+| `unauthorized` | 401 | Thiếu hoặc sai API key |
+| `forbidden` | 403 | Host lạ, thiếu header giao diện |
+| `not_found` | 404 | Không có lô, job hoặc endpoint |
+| `payload_too_large` | 413 | Tệp tải lên quá 500 MB |
+| `internal` | 500 | Lỗi máy chủ (chi tiết chỉ ghi ở log) |
+
+Job lỗi có `errorKind`: `rate_limit` (key bị giới hạn, đã tự thử lại hết lượt), `auth`, `policy` (nội dung bị từ chối, không thử lại), `invalid`, `transient`, `canceled`, `dependency` (job cha lỗi; chạy lại job cha là đủ).
+
+### Dành cho AI agent
+
+1. `GET /api/v1/health`. Không kết nối được thì nhờ người dùng mở VIP Studio.
+2. `GET /api/v1/models`, chỉ chọn model có `available: true` và tôn trọng `modes`, `maxRefs`, `aspectRatios`, `durations`. Đừng đoán giới hạn.
+3. Gửi **một** `POST /api/v1/batches` cho cả kịch bản (nối cảnh, ghép trong cùng lô) kèm `callbackUrl`, hoặc hỏi `GET /api/v1/batches/:id` mỗi 5 giây tới khi `finished`.
+4. Job `failed`: đọc `errorKind`. `policy` thì sửa prompt; `rate_limit` hoặc `auth` thì báo người dùng, đừng gửi lại liên tục; còn lại `POST /api/v1/jobs/:id/retry`. Không tạo lại job đã `done`.
+5. Viết body JSON ra tệp UTF-8 rồi gửi (`curl --data-binary @body.json`) để tiếng Việt và dấu nháy không bị hỏng.
+6. Mỗi lần tạo tốn hạn mức tài khoản của người dùng: chỉ tạo khi được yêu cầu.
+
 Callback gửi `{"event":"job.finished","job":{…}}` cho từng job và `{"event":"batch.finished","batchId","jobs":[…]}` khi cả lô xong. Header `X-Studio-Signature: sha256=<HMAC-SHA256(body, apiKey)>`.
 
 ## Chưa làm
 
 - Nâng cấp ảnh bằng Real-ESRGAN.
 - Timeline chỉnh sửa video, slideshow theo phụ đề.
-- Nhập Excel `.xlsx` (hiện dùng `.csv`).
 - Đóng gói thành app desktop (Electron/Tauri): cấu trúc server + giao diện web đã sẵn để bọc.
 - Các adapter Gemini/OpenAI/xAI viết theo SDK và tài liệu chính thức nhưng **chưa chạy thử với key thật**; luồng đầu-cuối đã kiểm bằng provider thử nghiệm.

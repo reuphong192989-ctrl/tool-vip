@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, countPrompts, rowOfFile, type Character, type Job, type ModelInfo, type ProviderMeta, type UploadedFile } from '../api.ts';
 import { useApp } from '../App.tsx';
 import { FileDrop, JobTable, QueueControls, Seg } from '../components.tsx';
+import { readXlsx, rowsToCsv } from '../xlsx.ts';
 
 interface Stage {
   provider: string;
@@ -219,10 +220,21 @@ export function GeneratePage() {
   }, [text, chars]);
 
   const importFile = async (f: File) => {
-    const content = await f.text();
-    const isCsv = /\.(csv|tsv)$/i.test(f.name);
-    setCsv(isCsv);
-    setText(content);
+    try {
+      if (/\.xlsx$/i.test(f.name)) {
+        const rows = await readXlsx(await f.arrayBuffer());
+        if (!rows.length) throw new Error('Trang tính đầu tiên không có dữ liệu');
+        setCsv(true);
+        setText(rowsToCsv(rows));
+        const header = rows[0].some((c) => c.trim().toLowerCase() === 'prompt');
+        toast(`Đã nhập ${rows.length - (header ? 1 : 0)} dòng từ ${f.name}`);
+        return;
+      }
+      setCsv(/\.(csv|tsv)$/i.test(f.name));
+      setText(await f.text());
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
   };
 
   const submit = async () => {
@@ -335,8 +347,8 @@ export function GeneratePage() {
               <h2 style={{ margin: 0 }}>Prompt</h2>
               <div className="row">
                 <label className="btn sm">
-                  Nhập .txt / .csv
-                  <input type="file" hidden accept=".txt,.csv,.tsv" onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
+                  Nhập .txt / .csv / .xlsx
+                  <input type="file" hidden accept=".txt,.csv,.tsv,.xlsx" onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
                 </label>
                 {csv && (
                   <span className="chip" title="Cột prompt bắt buộc; cột aspect, duration, seed, count tuỳ chọn">

@@ -10,7 +10,7 @@ import { maskCredential } from './keypool.ts';
 import { modelsFor } from './providers/registry.ts';
 import { JobQueue } from './queue.ts';
 import { dirs, extOf, mimeOf, newId, resolveFile, saveSettings } from './store.ts';
-import type { Job, MediaKind, ProviderAdapter, Settings } from './types.ts';
+import type { Job, MediaKind, ModelInfo, ProviderAdapter, Settings } from './types.ts';
 
 export interface AppDeps {
   providers: Map<string, ProviderAdapter>;
@@ -23,10 +23,54 @@ export interface AppDeps {
 const isLoopback = (addr?: string) => !!addr && (addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1');
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 
+/** Stable machine-readable error codes; every error answer is `{ "error": "<message>", "code": "<code>" }`. */
+export const ERROR_CODES = {
+  invalid_request: 400,
+  unauthorized: 401,
+  forbidden: 403,
+  not_found: 404,
+  payload_too_large: 413,
+  internal: 500,
+} as const;
+export type ErrorCode = keyof typeof ERROR_CODES;
+
+const codeFor = (status: number): ErrorCode =>
+  status === 401 ? 'unauthorized' : status === 403 ? 'forbidden' : status === 404 ? 'not_found' : status === 413 ? 'payload_too_large' : status >= 500 ? 'internal' : 'invalid_request';
+
 class HttpError extends Error {
-  constructor(public status: number, message: string) {
+  code: ErrorCode;
+  constructor(public status: number, message: string, code?: ErrorCode) {
     super(message);
+    this.code = code ?? codeFor(status);
   }
+}
+
+const fail = (res: Response, status: number, message: string) => res.status(status).json({ error: message, code: codeFor(status) });
+
+const VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version as string;
+  } catch {
+    return '0.0.0';
+  }
+})();
+
+/** What a model accepts, spelled out for scripts and AI agents (GET /api/v1/models). */
+export function modelCapabilities(m: ModelInfo) {
+  const maxRefs = m.maxRefs ?? 0;
+  const modes =
+    m.kind === 'image'
+      ? ['text', ...(maxRefs > 0 ? ['refs'] : [])]
+      : m.kind === 'video'
+        ? ['text', ...(m.supportsFirstFrame ? ['firstFrame'] : []), ...(m.supportsLastFrame ? ['firstLastFrame'] : []), ...(maxRefs > 0 ? ['refs'] : [])]
+        : [];
+  return {
+    ...m,
+    maxRefs,
+    // Studio sends reference images in order; @name mentions add a character's images and description.
+    referenceBinding: 'position' as const,
+    modes,
+  };
 }
 
 const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) =>
@@ -257,7 +301,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     if (a === 'run') queue.run();
     else if (a === 'pause') queue.pause();
     else if (a === 'stop') queue.stop();
-    else return res.status(404).json({ error: 'không rõ lệnh' });
+    else return fail(res, 404, 'không rõ lệnh');
     res.json(queue.state());
   });
   ui.post('/jobs/cancel', (req, res) => {
@@ -268,6 +312,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     queue.retry(req.body.ids ?? queue.list({ status: 'failed' }).map((j) => j.id));
     res.json({ ok: true });
   });
+  ui.post('/jobs/move', (req, res) => res.json({ moved: queue.move(req.body.ids ?? [], req.body.to === 'bottom' ? 'bottom' : 'top') }));
   ui.post('/jobs/remove', (req, res) => res.json({ removed: queue.remove(req.body.ids) }));
 
   ui.post('/uploads', upload.array('files'), wrap(async (req, res) => res.status(201).json(await storeUploads((req.files as Express.Multer.File[]) ?? []))));
@@ -335,9 +380,27 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   // ---------- Webhook / automation API (n8n, Make, Zapier, scripts, AI agents) ----------
 
   const v1 = express.Router();
+  // Liveness check for scripts and agents: no key needed, reveals nothing about jobs or settings.
+  v1.get('/health', (_req, res) => res.json({ ok: true, app: 'vip-studio', version: VERSION, api: 'v1' }));
   v1.use(keyGuard);
   const baseUrl = (req: Request) => `${req.protocol}://${req.get('host')}/api/v1/files`;
-  v1.get('/models', (_req, res) => res.json(meta().providers));
+  v1.get('/models', (_req, res) =>
+    res.json(
+      [...providers.values()].map((p) => {
+        const ps = settings.providers[p.id];
+        const reason = !ps?.enabled ? 'disabled' : p.needsCredential && !ps.credentials.length ? 'no_credentials' : undefined;
+        return {
+          id: p.id,
+          label: p.label,
+          available: !reason,
+          ...(reason ? { reason } : {}),
+          credentialCount: ps?.credentials.length ?? 0,
+          concurrency: ps?.concurrency,
+          models: modelsFor(p, settings).map(modelCapabilities),
+        };
+      }),
+    ),
+  );
   v1.post(
     '/batches',
     wrap((req, res) => {
@@ -348,7 +411,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   v1.post('/tools', wrap((req, res) => res.status(201).json(submitTool(req.body))));
   v1.get('/batches/:id', (req, res) => {
     const jobs = queue.list({ batchId: req.params.id });
-    if (!jobs.length) return res.status(404).json({ error: 'không thấy lô' });
+    if (!jobs.length) return fail(res, 404, 'không thấy lô');
     const counts: Record<string, number> = {};
     for (const j of jobs) counts[j.status] = (counts[j.status] ?? 0) + 1;
     const finished = jobs.every((j) => ['done', 'failed', 'canceled'].includes(j.status));
@@ -356,7 +419,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   });
   v1.get('/jobs/:id', (req, res) => {
     const j = queue.get(req.params.id);
-    if (!j) return res.status(404).json({ error: 'không thấy job' });
+    if (!j) return fail(res, 404, 'không thấy job');
     res.json(publicJob(j, baseUrl(req)));
   });
   v1.post('/jobs/:id/cancel', (req, res) => {
@@ -366,6 +429,10 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   v1.post('/jobs/:id/retry', (req, res) => {
     queue.retry([req.params.id]);
     res.json({ ok: true });
+  });
+  v1.post('/jobs/move', (req, res) => {
+    if (req.body?.to !== 'top' && req.body?.to !== 'bottom') return fail(res, 400, 'to phải là "top" hoặc "bottom"');
+    res.json({ moved: queue.move(Array.isArray(req.body.ids) ? req.body.ids : [], req.body.to) });
   });
   v1.post(
     '/uploads',
@@ -398,7 +465,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     if (a === 'run') queue.run();
     else if (a === 'pause') queue.pause();
     else if (a === 'stop') queue.stop();
-    else return res.status(404).json({ error: 'không rõ lệnh' });
+    else return fail(res, 404, 'không rõ lệnh');
     res.json(queue.state());
   });
 
@@ -417,6 +484,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   v1.get('/files/*path', sendFile);
   app.use('/api/v1', v1);
   app.use('/api', ui);
+  app.use('/api', (_req, res) => fail(res, 404, 'Không có endpoint này'));
 
   // UI file access (thumbnails, downloads).
   app.get('/files/*path', uiGuard, sendFile);
@@ -427,9 +495,10 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   }
 
   app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
-    const status = err instanceof HttpError ? err.status : err instanceof multer.MulterError ? 400 : (err.status ?? 500);
+    const status = err instanceof HttpError ? err.status : err instanceof multer.MulterError ? (err.code === 'LIMIT_FILE_SIZE' ? 413 : 400) : (err.status ?? 500);
     if (status >= 500) console.error(err);
-    res.status(status).json({ error: err.message });
+    const code = err instanceof HttpError ? err.code : codeFor(status);
+    res.status(status).json({ error: status >= 500 ? 'Lỗi máy chủ' : err.message, code });
   });
 
   return app;

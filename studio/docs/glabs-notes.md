@@ -92,6 +92,10 @@ VIP Studio đã có: hàng đợi dạng đồ thị phụ thuộc, ba chế đ�
 | L | Giao diện sáng/tối, đa ngôn ngữ, đóng gói desktop | Có | Chưa | Vừa |
 | — | Tự xoá logo Gemini ✦ trên ảnh/video | Có | **Không đề xuất làm**: đây là dấu hiệu nội dung AI của nhà cung cấp; gỡ nó có thể vi phạm điều khoản và làm người xem hiểu sai nguồn gốc | — |
 
+## Tiến độ
+
+- **J + K: xong (02/12/2026).** `/api/v1/health`, `/api/v1/models` có năng lực model, mã lỗi `code` thống nhất, `errorKind: dependency`, mục hướng dẫn AI agent trong README, đưa job lên đầu / xuống cuối (UI và `/api/v1/jobs/move`), nhập `.xlsx`. "Độ trễ giữa các dòng" đã có từ trước (Cài đặt › Giãn cách, theo từng nhà cung cấp). Chưa làm preupload vì VIP Studio gửi ảnh thẳng qua API của nhà cung cấp, không có bước tải lên riêng.
+
 ## Đề xuất thứ tự làm
 
 1. **J + K** (nhỏ, sửa nhanh): health, models có năng lực, mã lỗi, sắp xếp lại, độ trễ, `.xlsx`. Agent và n8n dùng ổn ngay.

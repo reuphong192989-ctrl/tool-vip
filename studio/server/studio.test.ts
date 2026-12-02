@@ -219,3 +219,162 @@ test('HTTP: UI guard, API key, batch submit and status', async () => {
     await queue.close();
   }
 });
+
+// ---------- xlsx import ----------
+
+/** Builds a .xlsx (zip) in memory with deflated entries, like Excel does. */
+async function makeXlsx(files: Record<string, string>) {
+  const zlib = await import('node:zlib');
+  const crc32 = (buf: Buffer) => zlib.crc32(buf);
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const raw = Buffer.from(text, 'utf8');
+    const comp = zlib.deflateRawSync(raw);
+    const nameBuf = Buffer.from(name);
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(8, 8);
+    lh.writeUInt32LE(crc32(raw), 14);
+    lh.writeUInt32LE(comp.length, 18);
+    lh.writeUInt32LE(raw.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt16LE(8, 10);
+    ch.writeUInt32LE(crc32(raw), 16);
+    ch.writeUInt32LE(comp.length, 20);
+    ch.writeUInt32LE(raw.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    locals.push(lh, nameBuf, comp);
+    centrals.push(ch, nameBuf);
+    offset += lh.length + nameBuf.length + comp.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(Object.keys(files).length, 8);
+  end.writeUInt16LE(Object.keys(files).length, 10);
+  end.writeUInt32LE(cd.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return new Uint8Array(Buffer.concat([...locals, cd, end]));
+}
+
+test('xlsx: first sheet in workbook order, shared/inline strings, gaps, then CSV import', async () => {
+  const { readXlsx, rowsToCsv } = await import('../client/xlsx.ts');
+  const xlsx = await makeXlsx({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Prompts" sheetId="2" r:id="rId7"/><sheet name="Other" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels':
+      '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId7" Target="/xl/worksheets/sheet2.xml"/></Relationships>',
+    'xl/sharedStrings.xml': '<sst><si><t>prompt</t></si><si><t>duration</t></si><si><r><t>Mèo, </t></r><r><t xml:space="preserve">trên &quot;trăng&quot;</t></r></si></sst>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>wrong sheet</t></is></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet2.xml':
+      '<worksheet><sheetData>' +
+      '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row>' +
+      '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="C2"><v>6</v></c></row>' +
+      '<row r="3"/>' +
+      '<row r="4"><c r="A4" t="inlineStr"><is><t>chó &amp; mèo</t></is></c></row>' +
+      '</sheetData></worksheet>',
+  });
+  const rows = await readXlsx(xlsx);
+  assert.deepEqual(rows, [['prompt', '', 'duration'], ['Mèo, trên "trăng"', '', '6'], ['chó & mèo']]);
+  assert.deepEqual(csvToPromptLines(rowsToCsv(rows)), ['Mèo, trên "trăng" [6s]', 'chó & mèo']);
+  await assert.rejects(readXlsx(new Uint8Array([1, 2, 3])), /xlsx/);
+});
+
+// ---------- queue order ----------
+
+test('move: selected waiting jobs jump to the front (order kept) or go to the back', async () => {
+  const { queue, chars } = await setup();
+  queue.pause();
+  const { jobs } = composeBatch({ prompts: 'a\nb\nc\nd', image: { provider: 'mock', model: 'mock-image' } }, chars);
+  const created = queue.addBatch(jobs);
+  const [a, b, c, d] = created.map((j) => j.id);
+  const order = () =>
+    queue
+      .list()
+      .filter((j) => j.status === 'queued')
+      .sort((x, y) => (y.priority ?? 0) - (x.priority ?? 0) || x.createdAt - y.createdAt || x.index - y.index)
+      .map((j) => j.id);
+  assert.deepEqual(order(), [a, b, c, d]);
+  assert.deepEqual(queue.move([c, d], 'top'), [c, d]);
+  assert.deepEqual(order(), [c, d, a, b]);
+  queue.move([c], 'bottom');
+  assert.deepEqual(order(), [d, a, b, c]);
+  assert.deepEqual(queue.move(['nope'], 'top'), []);
+  await queue.close();
+});
+
+// ---------- agent-facing API ----------
+
+test('HTTP v1: health without key, model capabilities, error codes, move', async () => {
+  const { providers, settings, queue, chars } = await setup();
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const key = { 'X-API-Key': settings.apiKey, 'Content-Type': 'application/json' };
+  try {
+    let r = await fetch(`${base}/health`);
+    assert.equal(r.status, 200);
+    const health = (await r.json()) as Record<string, unknown>;
+    assert.equal(health.ok, true);
+    assert.equal(health.app, 'vip-studio');
+    assert.equal(Object.keys(health).sort().join(), 'api,app,ok,version');
+
+    r = await fetch(`${base}/models`);
+    assert.equal(r.status, 401);
+    assert.deepEqual(await r.json(), { error: 'API key không hợp lệ', code: 'unauthorized' });
+
+    r = await fetch(`${base}/models`, { headers: key });
+    const provs = (await r.json()) as { id: string; available: boolean; reason?: string; models: { id: string; maxRefs: number; modes: string[]; referenceBinding: string }[] }[];
+    const mock = provs.find((p) => p.id === 'mock')!;
+    assert.equal(mock.available, true);
+    const mv = mock.models.find((m) => m.id === 'mock-video')!;
+    assert.deepEqual(mv.modes, ['text', 'firstFrame', 'firstLastFrame', 'refs']);
+    assert.equal(mv.referenceBinding, 'position');
+    const gem = provs.find((p) => p.id === 'gemini')!;
+    assert.equal(gem.available, false);
+    assert.equal(gem.reason, 'no_credentials');
+    assert.equal(gem.models.find((m) => m.id.startsWith('imagen-4.0-generate'))!.maxRefs, 0);
+    assert.ok(!JSON.stringify(provs).includes(settings.apiKey));
+
+    r = await fetch(`${base}/jobs/nope`, { headers: key });
+    assert.equal(r.status, 404);
+    assert.equal(((await r.json()) as { code: string }).code, 'not_found');
+    r = await fetch(`${base}/no-such-endpoint`, { headers: key });
+    assert.equal(r.status, 404);
+    assert.equal(((await r.json()) as { code: string }).code, 'not_found');
+    r = await fetch(`${base}/batches`, { method: 'POST', headers: key, body: JSON.stringify({ prompts: [] }) });
+    assert.equal(r.status, 400);
+    assert.equal(((await r.json()) as { code: string }).code, 'invalid_request');
+
+    queue.pause();
+    r = await fetch(`${base}/batches`, { method: 'POST', headers: key, body: JSON.stringify({ prompts: ['x', 'y'], image: { provider: 'mock', model: 'mock-image' } }) });
+    const { jobs } = (await r.json()) as { jobs: { id: string }[] };
+    r = await fetch(`${base}/jobs/move`, { method: 'POST', headers: key, body: JSON.stringify({ ids: [jobs[1].id], to: 'top' }) });
+    assert.deepEqual(await r.json(), { moved: [jobs[1].id] });
+    r = await fetch(`${base}/jobs/move`, { method: 'POST', headers: key, body: JSON.stringify({ ids: [jobs[1].id], to: 'sideways' }) });
+    assert.equal(r.status, 400);
+  } finally {
+    server.close();
+    await queue.close();
+  }
+});
+
+test('dependency failures are tagged with errorKind dependency', async () => {
+  const { queue, chars } = await setup();
+  const { batchId, jobs } = composeBatch(
+    { prompts: 'img !policy || v', mode: 'imageToVideo', image: { provider: 'mock', model: 'mock-image' }, video: { provider: 'mock', model: 'mock-video' } },
+    chars,
+  );
+  const [, vid] = queue.addBatch(jobs);
+  await waitBatch(queue, batchId);
+  assert.equal(queue.get(vid.id)!.errorKind, 'dependency');
+  await queue.close();
+});

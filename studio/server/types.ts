@@ -129,7 +129,7 @@ export interface ProviderAdapter {
   generate(req: GenRequest, ctx: GenContext): Promise<GenOutput[]>;
 }
 
-export type ProviderErrorKind = 'rate_limit' | 'auth' | 'policy' | 'invalid' | 'transient' | 'canceled';
+export type ProviderErrorKind = 'rate_limit' | 'auth' | 'policy' | 'invalid' | 'transient' | 'canceled' | 'dependency';
 
 export class ProviderError extends Error {
   constructor(public kind: ProviderErrorKind, message: string, public retryAfterMs?: number) {

@@ -146,12 +146,21 @@ export function JobTable({ jobs, compact = false }: { jobs: Job[]; compact?: boo
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState<string>('all');
-  const shown = useMemo(() => (filter === 'all' ? jobs : jobs.filter((j) => (filter === 'queued' ? j.status === 'queued' || j.status === 'waiting' : j.status === filter))), [jobs, filter]);
+  const shown = useMemo(() => {
+    if (filter === 'all') return jobs;
+    if (filter !== 'queued') return jobs.filter((j) => j.status === filter);
+    // "Chờ" lists jobs in the order the queue will start them.
+    return jobs
+      .filter((j) => j.status === 'queued' || j.status === 'waiting')
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.createdAt - b.createdAt || a.index - b.index);
+  }, [jobs, filter]);
   const openJob = jobs.find((j) => j.id === open);
   const ids = [...sel].filter((id) => jobs.some((j) => j.id === id));
-  const act = async (path: string, list: string[]) => {
+  // Keep the table's order so "move to top" preserves the order the user sees.
+  const movable = shown.filter((j) => sel.has(j.id) && (j.status === 'queued' || j.status === 'waiting')).map((j) => j.id);
+  const act = async (path: string, list: string[], extra: Record<string, unknown> = {}) => {
     try {
-      await api.post(path, { ids: list });
+      await api.post(path, { ids: list, ...extra });
       setSel(new Set());
     } catch (e) {
       toast((e as Error).message, true);
@@ -185,6 +194,12 @@ export function JobTable({ jobs, compact = false }: { jobs: Job[]; compact?: boo
           </button>
           <button className="btn sm" disabled={!ids.length} onClick={() => act('/api/jobs/cancel', ids)}>
             Hủy
+          </button>
+          <button className="btn sm" disabled={!movable.length} title="Chạy các job đã chọn trước mọi job đang chờ" onClick={() => act('/api/jobs/move', movable, { to: 'top' })}>
+            ⤒ Lên đầu
+          </button>
+          <button className="btn sm" disabled={!movable.length} title="Để các job đã chọn chạy sau cùng" onClick={() => act('/api/jobs/move', movable, { to: 'bottom' })}>
+            ⤓ Xuống cuối
           </button>
           <button className="btn sm danger" disabled={!ids.length} onClick={() => act('/api/jobs/remove', ids)}>
             Xoá khỏi danh sách
