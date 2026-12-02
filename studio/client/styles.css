@@ -863,3 +863,8 @@ pre.code {
   pointer-events: none;
   z-index: 60;
 }
+
+a.btn {
+  text-decoration: none;
+  color: inherit;
+}

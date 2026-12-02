@@ -35,3 +35,13 @@ complete(req: TextRequest, ctx: TextContext): Promise<string>
 - `ctx.credential`, `ctx.signal`, và các `ProviderError` như ở trên: studio mượn credential từ cùng kho key với hàng đợi.
 
 Sau đó chọn model trong Cài đặt › Trợ lý viết prompt.
+
+## Giọng đọc (tuỳ chọn)
+
+Model `kind: 'audio'` hiện trong Voice Studio và phần lồng tiếng của Story Machine. Khai báo giọng và khả năng của model:
+
+```ts
+{ id: 'my-tts', label: 'Giọng của tôi', kind: 'audio', voices: ['An', 'Bình'], speeds: true, supportsStyle: true, maxChars: 3000 }
+```
+
+Job giọng đọc vào `generate()` như mọi job khác, với `req.kind === 'audio'`, `req.prompt` là đoạn văn cần đọc (studio đã cắt dưới `maxChars`), `req.params.voice`, `req.params.speed` (chỉ khi `speeds`), `req.params.style` (chỉ khi `supportsStyle`). Trả về `{ data, mimeType: 'audio/mpeg' }` hoặc `audio/wav`.

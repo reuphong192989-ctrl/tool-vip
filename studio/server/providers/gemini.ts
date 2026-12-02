@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { pcmRate, pcmToWav } from '../audio.ts';
 import { GoogleGenAI, VideoGenerationReferenceType, type GenerateVideosOperation } from '@google/genai';
 import { ProviderError, type GenContext, type GenOutput, type GenRequest, type ProviderAdapter, type RefImage } from '../types.ts';
 import { classifyError, sleep } from './errors.ts';
@@ -9,6 +10,13 @@ import { classifyError, sleep } from './errors.ts';
  * Imagen 4 and Veo 3.x. New model ids can be added from Settings without code changes:
  * ids starting with "imagen" use generateImages, "veo" use generateVideos, others generateContent.
  */
+// Prebuilt voices of the Gemini TTS models (they read Vietnamese and ~24 other languages, detected from the text).
+const GEMINI_VOICES = [
+  'Kore', 'Puck', 'Zephyr', 'Charon', 'Fenrir', 'Leda', 'Orus', 'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina',
+  'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix',
+  'Sadachbia', 'Sadaltager', 'Sulafat',
+];
+
 const IMG_ASPECTS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '4:5', '5:4'];
 
 export const geminiProvider: ProviderAdapter = {
@@ -25,12 +33,15 @@ export const geminiProvider: ProviderAdapter = {
     veo('veo-3.1-fast-generate-preview', 'Veo 3.1 Fast'),
     { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', kind: 'text', maxRefs: 10 },
     { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', kind: 'text', maxRefs: 10 },
+    { id: 'gemini-2.5-flash-preview-tts', label: 'Gemini 2.5 Flash TTS', kind: 'audio', voices: GEMINI_VOICES, supportsStyle: true, maxChars: 4000 },
+    { id: 'gemini-2.5-pro-preview-tts', label: 'Gemini 2.5 Pro TTS', kind: 'audio', voices: GEMINI_VOICES, supportsStyle: true, maxChars: 4000 },
     { id: 'veo-3.0-generate-001', label: 'Veo 3', kind: 'video', aspectRatios: ['16:9', '9:16'], durations: [8], resolutions: ['720p', '1080p'], supportsFirstFrame: true, maxRefs: 0 },
   ],
 
   async generate(req, ctx) {
     const ai = new GoogleGenAI({ apiKey: ctx.credential });
     try {
+      if (req.kind === 'audio') return await genSpeech(ai, req, ctx);
       if (req.model.startsWith('veo')) return await genVideo(ai, req, ctx);
       if (req.model.startsWith('imagen')) return await genImagen(ai, req, ctx);
       return await genNanoBanana(ai, req, ctx);
@@ -78,6 +89,29 @@ function veo(id: string, label: string) {
     supportsLastFrame: true,
     maxRefs: 3,
   };
+}
+
+/** Text to speech: the answer is raw 16-bit PCM, wrapped here as WAV. A reading style goes in front of the text. */
+async function genSpeech(ai: GoogleGenAI, req: GenRequest, ctx: GenContext): Promise<GenOutput[]> {
+  const voice = GEMINI_VOICES.includes(req.params.voice ?? '') ? req.params.voice! : 'Kore';
+  const text = req.params.style?.trim() ? `${req.params.style.trim()}:\n${req.prompt}` : req.prompt;
+  const res = await ai.models.generateContent({
+    model: req.model,
+    contents: [{ role: 'user', parts: [{ text }] }],
+    config: {
+      responseModalities: ['AUDIO'],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+      abortSignal: ctx.signal,
+    },
+  });
+  const part = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+  if (!part?.inlineData?.data) {
+    const reason = res.candidates?.[0]?.finishReason ?? res.promptFeedback?.blockReason ?? 'không có âm thanh trả về';
+    throw new ProviderError(/SAFETY|BLOCK|PROHIBITED/i.test(String(reason)) ? 'policy' : 'transient', `Gemini TTS: ${reason}`);
+  }
+  const data = Buffer.from(part.inlineData.data, 'base64');
+  const mime = part.inlineData.mimeType ?? '';
+  return [{ data: /wav/i.test(mime) ? data : pcmToWav(data, pcmRate(mime)), mimeType: 'audio/wav' }];
 }
 
 const asImage = (r: RefImage) => ({ imageBytes: r.data.toString('base64'), mimeType: r.mimeType });

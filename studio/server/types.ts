@@ -1,7 +1,8 @@
 import type { TimelineProject } from './timeline.ts';
 // Shared types for the studio server.
 
-export type MediaKind = 'image' | 'video' | 'tool';
+/** audio: text to speech (Voice Studio). */
+export type MediaKind = 'image' | 'video' | 'audio' | 'tool';
 
 export type JobStatus = 'queued' | 'waiting' | 'running' | 'done' | 'failed' | 'canceled';
 
@@ -24,6 +25,12 @@ export interface GenParams {
   negativePrompt?: string;
   quality?: string;
   generateAudio?: boolean;
+  /** Text to speech: voice name from the model's `voices`. */
+  voice?: string;
+  /** Text to speech: 0.25–4, 1 = normal (models with `speeds`). */
+  speed?: number;
+  /** Text to speech: how to read it ("vui vẻ, nhanh", "thì thầm"…) for models with `supportsStyle`. */
+  style?: string;
   /** Free-form provider specific options (plugins can read these). */
   extra?: Record<string, unknown>;
 }
@@ -52,8 +59,24 @@ export interface UpscaleSpec {
   model?: string;
 }
 
+/**
+ * Story Machine final sound mix. Inputs: [music?, finished video, scene clip 1…N, voice clips…]. Voice clip k is
+ * read at the start of scene voiceAt[k] (real clip lengths); the scenes' own sound is turned down under it.
+ */
+export interface StoryMixSpec {
+  music: boolean;
+  scenes: number;
+  voiceAt: number[];
+  videoVolume: number;
+  voiceVolume: number;
+  musicVolume: number;
+}
+
 export interface ToolSpec {
-  op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'subtitles' | 'slideshow' | 'timeline' | 'upscale';
+  op: 'concat' | 'lastFrame' | 'slice' | 'frames' | 'subtitles' | 'slideshow' | 'timeline' | 'upscale' | 'audioJoin' | 'storyMix';
+  storyMix?: StoryMixSpec;
+  /** audioJoin: silence between clips, seconds. */
+  gap?: number;
   upscale?: UpscaleSpec;
   slideshow?: SlideshowSpec;
   /** timeline: the project; every clip/audio `src` is the index (as text) of its file in the job's inputs. */
@@ -118,6 +141,12 @@ export interface ModelInfo {
   imageSizes?: string[];
   supportsFirstFrame?: boolean;
   supportsLastFrame?: boolean;
+  /** Text to speech models. */
+  voices?: string[];
+  speeds?: boolean;
+  supportsStyle?: boolean;
+  /** Longest text one request takes. */
+  maxChars?: number;
 }
 
 export interface RefImage {

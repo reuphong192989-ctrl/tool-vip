@@ -4,7 +4,7 @@ import path from 'node:path';
 import { cuesFromDurations, parseSrt, toSrt, type Cue } from '../story.ts';
 import { mimeOf } from '../store.ts';
 import { clipLength, layoutClips, validateProject, type TimelineProject } from '../timeline.ts';
-import { ProviderError, type GenContext, type GenOutput, type ProviderAdapter, type SlideshowSpec, type ToolSpec, type UpscaleSpec } from '../types.ts';
+import { ProviderError, type GenContext, type GenOutput, type ProviderAdapter, type SlideshowSpec, type StoryMixSpec, type ToolSpec, type UpscaleSpec } from '../types.ts';
 
 /** Video tools on the local machine through ffmpeg. They run in the same queue as AI jobs. */
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
@@ -436,6 +436,92 @@ async function upscale(file: string, spec: UpscaleSpec, ctx: GenContext): Promis
   return [{ filePath: out, mimeType: 'video/mp4' }];
 }
 
+/**
+ * Joins voice clips one after another with `gap` seconds of silence between them, to mp3. When the job has one
+ * text line per clip (`cues`), also writes the .srt: each line lasts exactly as long as its clip.
+ */
+async function audioJoin(files: string[], tool: ToolSpec, ctx: GenContext): Promise<GenOutput[]> {
+  for (const f of files) if (!/^(audio|video)\//.test(mimeOf(f))) throw new ProviderError('invalid', `Không phải tệp âm thanh: ${path.basename(f)}`);
+  const gap = Math.max(0, Math.min(10, tool.gap ?? 0.3));
+  const durations = await Promise.all(files.map(async (f) => (await probe(f, ctx.signal)).duration));
+  const args = ['-y'];
+  files.forEach((f) => args.push('-i', f));
+  const g = files.map((_, i) => `[${i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo${i < files.length - 1 && gap > 0 ? `,apad=pad_dur=${gap.toFixed(3)}` : ''}[a${i}]`);
+  g.push(`${files.map((_, i) => `[a${i}]`).join('')}concat=n=${files.length}:v=0:a=1[out]`);
+  const stamp = Date.now();
+  const out = path.join(ctx.tmpDir, `voice-${stamp}.mp3`);
+  args.push('-filter_complex', g.join(';'), '-map', '[out]', '-c:a', 'libmp3lame', '-b:a', '192k', out);
+  await run(FFMPEG, args, ctx.signal);
+  const outputs: GenOutput[] = [{ filePath: out, mimeType: 'audio/mpeg' }];
+  const lines = tool.cues ?? [];
+  if (lines.length === files.length) {
+    let t = 0;
+    const cues = lines.map((text, i) => {
+      const c = { start: t, end: t + durations[i], text };
+      t += durations[i] + gap;
+      return c;
+    });
+    const srt = path.join(ctx.tmpDir, `voice-${stamp}.srt`);
+    await fs.writeFile(srt, toSrt(cues), 'utf8');
+    outputs.push({ filePath: srt, mimeType: 'application/x-subrip' });
+  }
+  ctx.progress(1);
+  return outputs;
+}
+
+/** Story Machine: lays voice clips at the start of their scenes, adds looped music, keeps the picture as it is. */
+async function storyMix(all: string[], spec: StoryMixSpec, ctx: GenContext): Promise<GenOutput[]> {
+  // The subtitle step also hands over its .srt: not a media input here.
+  const files = all.filter((f) => !/\.srt$/i.test(f));
+  const off = spec.music ? 1 : 0;
+  const music = spec.music ? files[0] : undefined;
+  const main = files[off];
+  const clips = files.slice(off + 1, off + 1 + spec.scenes);
+  const voices = files.slice(off + 1 + spec.scenes);
+  if (!main || clips.length !== spec.scenes || voices.length !== spec.voiceAt.length) throw new ProviderError('invalid', 'Thiếu tệp để trộn âm thanh');
+  const [info, ...lens] = await Promise.all([main, ...clips].map((f) => probe(f, ctx.signal)));
+  const starts: number[] = [];
+  let t = 0;
+  for (const l of lens) {
+    starts.push(t);
+    t += l.duration;
+  }
+  const total = info.duration;
+  const args = ['-y', '-i', main];
+  const g: string[] = [];
+  const mix: string[] = [];
+  if (info.hasAudio) {
+    g.push(`[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.videoVolume}[base]`);
+    mix.push('[base]');
+  }
+  let k = 1;
+  for (const [i, v] of voices.entries()) {
+    args.push('-i', v);
+    const scene = spec.voiceAt[i];
+    const ms = Math.round((starts[scene] ?? 0) * 1000);
+    const vlen = (await probe(v, ctx.signal)).duration;
+    if (vlen > (lens[scene]?.duration ?? 0) + 0.3) ctx.log(`Lời cảnh ${scene + 1} dài ${vlen.toFixed(1)} giây, cảnh chỉ ${(lens[scene]?.duration ?? 0).toFixed(1)} giây: đọc tràn sang cảnh sau`);
+    g.push(`[${k}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.voiceVolume},adelay=${ms}|${ms}[v${i}]`);
+    mix.push(`[v${i}]`);
+    k++;
+  }
+  if (music) {
+    args.push('-stream_loop', '-1', '-i', music);
+    const fade = Math.min(3, total / 4);
+    g.push(`[${k}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:${total.toFixed(3)},volume=${spec.musicVolume},afade=t=out:st=${(total - fade).toFixed(3)}:d=${fade.toFixed(3)}[m]`);
+    mix.push('[m]');
+  }
+  if (!mix.length) throw new ProviderError('invalid', 'Không có âm thanh để trộn');
+  // A silent bed as long as the video sets the length of the mix.
+  g.push(`anullsrc=r=48000:cl=stereo,atrim=0:${total.toFixed(3)}[bed]`);
+  g.push(`[bed]${mix.join('')}amix=inputs=${mix.length + 1}:duration=first:normalize=0[aout]`);
+  const out = path.join(ctx.tmpDir, `story-${Date.now()}.mp4`);
+  args.push('-filter_complex', g.join(';'), '-map', '0:v', '-map', '[aout]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-t', total.toFixed(3), '-movflags', '+faststart', out);
+  await run(FFMPEG, args, ctx.signal);
+  ctx.progress(1);
+  return [{ filePath: out, mimeType: 'video/mp4' }];
+}
+
 export const localProvider: ProviderAdapter = {
   id: 'local',
   label: 'Công cụ video trên máy (ffmpeg)',
@@ -449,6 +535,8 @@ export const localProvider: ProviderAdapter = {
     { id: 'slideshow', label: 'Slideshow theo phụ đề', kind: 'tool' },
     { id: 'timeline', label: 'Xuất timeline', kind: 'tool' },
     { id: 'upscale', label: 'Nâng độ phân giải', kind: 'tool' },
+    { id: 'audioJoin', label: 'Ghép âm thanh', kind: 'tool' },
+    { id: 'storyMix', label: 'Trộn lời dẫn và nhạc', kind: 'tool' },
   ],
   async generate(req, ctx) {
     const files = req.inputFiles ?? [];
@@ -470,6 +558,11 @@ export const localProvider: ProviderAdapter = {
         return subtitles(files, req.tool!, ctx);
       case 'slideshow':
         return slideshow(files, req.tool?.slideshow ?? {}, ctx);
+      case 'storyMix':
+        if (!req.tool?.storyMix) throw new ProviderError('invalid', 'Thiếu cấu hình trộn');
+        return storyMix(files, req.tool.storyMix, ctx);
+      case 'audioJoin':
+        return audioJoin(files, req.tool!, ctx);
       case 'upscale':
         return (await Promise.all(files.map((f) => upscale(f, req.tool?.upscale ?? { engine: 'ffmpeg', scale: 2 }, ctx)))).flat();
       case 'timeline':

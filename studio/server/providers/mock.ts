@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { ProviderError, type ProviderAdapter } from '../types.ts';
 import { sleep } from './errors.ts';
+import { toneWav } from '../audio.ts';
 import { run } from './local.ts';
 
 /**
@@ -19,6 +20,7 @@ export const mockProvider: ProviderAdapter = {
     { id: 'mock-image', label: 'Mock ảnh', kind: 'image', aspectRatios: ['1:1', '16:9', '9:16'], maxRefs: 14 },
     { id: 'mock-video', label: 'Mock video (cần ffmpeg)', kind: 'video', aspectRatios: ['16:9', '9:16'], durations: [2, 4], supportsFirstFrame: true, supportsLastFrame: true, maxRefs: 3 },
     { id: 'mock-llm', label: 'Mock LLM', kind: 'text', maxRefs: 10 },
+    { id: 'mock-tts', label: 'Mock giọng đọc', kind: 'audio', voices: ['Trầm', 'Cao'], speeds: true, supportsStyle: true, maxChars: 2000 },
   ],
   /** Echoes the idea back as prompts: "<idea> (<category>, variant i, N images)". Reads the IDEA/COUNT lines llm.ts writes. */
   async complete(req, ctx) {
@@ -39,6 +41,11 @@ export const mockProvider: ProviderAdapter = {
     if (req.prompt.includes('!flaky') && n === 1) throw new ProviderError('transient', 'Mock: lỗi mạng tạm thời');
     if (req.prompt.includes('!ratelimit') && n === 1) throw new ProviderError('rate_limit', 'Mock: 429', 50);
     const hash = crypto.createHash('sha1').update(req.prompt).digest();
+    if (req.kind === 'audio') {
+      // ~2.5 words per second at speed 1, as a tone (higher for the "Cao" voice).
+      const words = req.prompt.trim().split(/\s+/).length;
+      return [{ data: toneWav(Math.max(0.5, words / 2.5 / (req.params.speed || 1)), req.params.voice === 'Cao' ? 660 : 220), mimeType: 'audio/wav' }];
+    }
     if (req.kind === 'video') {
       const [w, h] = req.params.aspectRatio === '9:16' ? [360, 640] : [640, 360];
       const out = path.join(ctx.tmpDir, `mock-${Date.now()}-${hash.toString('hex').slice(0, 6)}.mp4`);

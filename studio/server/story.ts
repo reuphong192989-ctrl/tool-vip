@@ -3,7 +3,7 @@ import { composeBatch, type StageSpec } from './compose.ts';
 import { CATEGORIES, parsePrompts, pickLlm } from './llm.ts';
 import { parsePromptLine } from './prompts.ts';
 import { parseSrt, type Cue } from './srt.ts';
-import { ProviderError, type ProviderAdapter, type RefImage, type Settings, type TextRequest } from './types.ts';
+import { ProviderError, type JobInput, type ModelInfo, type ProviderAdapter, type RefImage, type Settings, type TextRequest } from './types.ts';
 
 export { parseSrt, toSrt, type Cue } from './srt.ts';
 
@@ -211,13 +211,17 @@ export interface RenderRequest {
   image?: StageSpec;
   video: StageSpec;
   subtitles?: { enabled?: boolean; fontSize?: number };
+  /** Voice-over: each scene's narration line read by a text-to-speech model, placed at the start of its scene. */
+  voice?: { provider: string; model: string; voice?: string; speed?: number; style?: string; volume?: number; videoVolume?: number };
+  /** Background music for the whole story (an uploaded audio file), looped and faded out at the end. */
+  music?: { path: string; volume?: number };
   refs?: string[];
   label?: string;
   callbackUrl?: string;
 }
 
 /** Turns a storyboard into one batch: scene jobs, a join job, and a subtitle job that waits for both. */
-export function composeStory(req: RenderRequest, chars: CharacterLibrary, durationsOf: (stage: StageSpec) => number[] | undefined) {
+export function composeStory(req: RenderRequest, chars: CharacterLibrary, durationsOf: (stage: StageSpec) => number[] | undefined, voiceModel?: ModelInfo) {
   const scenes = (req.scenes ?? []).filter((s) => str(s?.image) || str(s?.video));
   if (!scenes.length) throw new Error('Storyboard chưa có cảnh nào');
   if (scenes.length > MAX_SCENES) throw new Error(`Tối đa ${MAX_SCENES} cảnh`);
@@ -271,5 +275,60 @@ export function composeStory(req: RenderRequest, chars: CharacterLibrary, durati
       index: lines.length + 1,
     });
   }
+  if (req.voice || req.music?.path) addSound(req, composed, texts, voiceModel);
   return composed;
+}
+
+const clampVol = (v: unknown, d: number) => (Number.isFinite(Number(v)) ? Math.max(0, Math.min(2, Number(v))) : d);
+
+/** Voice-over jobs (one per scene with a narration line) and the final mix over the finished video. */
+function addSound(req: RenderRequest, composed: { batchId: string; jobs: (JobInput & { tempId?: string })[] }, texts: string[], voiceModel?: ModelInfo) {
+  const first = composed.jobs[0];
+  let index = Math.max(...composed.jobs.map((j) => j.index)) + 1;
+  const base = { batchId: composed.batchId, label: first.label, callbackUrl: first.callbackUrl, refs: [], characters: [] };
+  const videos = composed.jobs.filter((j) => j.kind === 'video');
+  // The finished picture: subtitled video, else the joined one, else the only scene.
+  const tools = composed.jobs.filter((j) => j.kind === 'tool');
+  const main = tools[tools.length - 1] ?? videos[0];
+  const voiceAt: number[] = [];
+  const voices: typeof composed.jobs = [];
+  if (req.voice) {
+    if (!voiceModel || voiceModel.kind !== 'audio') throw new Error('Model giọng đọc không hợp lệ');
+    if (req.voice.voice && voiceModel.voices?.length && !voiceModel.voices.includes(req.voice.voice)) throw new Error(`Giọng "${req.voice.voice}" không có trong ${voiceModel.label}`);
+    const params = {
+      voice: req.voice.voice || voiceModel.voices?.[0],
+      ...(voiceModel.speeds && req.voice.speed && req.voice.speed !== 1 ? { speed: Math.max(0.25, Math.min(4, Number(req.voice.speed))) } : {}),
+      ...(voiceModel.supportsStyle && req.voice.style?.trim() ? { style: req.voice.style.trim().slice(0, 500) } : {}),
+    };
+    texts.forEach((t, i) => {
+      if (!t) return;
+      voiceAt.push(i);
+      voices.push({ ...base, tempId: `voice${i}`, provider: req.voice!.provider, model: voiceModel.id, kind: 'audio', prompt: t.slice(0, voiceModel.maxChars ?? 4000), params, deps: [], index: index++ });
+    });
+    if (!voices.length) throw new Error('Không cảnh nào có lời dẫn để đọc');
+  }
+  composed.jobs.push(...voices);
+  composed.jobs.push({
+    ...base,
+    tempId: 'mix',
+    provider: 'local',
+    model: 'storyMix',
+    kind: 'tool',
+    tool: {
+      op: 'storyMix',
+      storyMix: {
+        music: !!req.music?.path,
+        scenes: videos.length,
+        voiceAt,
+        videoVolume: clampVol(req.voice?.videoVolume, voices.length ? 0.3 : 1),
+        voiceVolume: clampVol(req.voice?.volume, 1),
+        musicVolume: clampVol(req.music?.volume, 0.25),
+      },
+    },
+    prompt: [voices.length ? `Lồng tiếng ${voices.length} cảnh` : '', req.music?.path ? 'nhạc nền' : ''].filter(Boolean).join(' + '),
+    params: {},
+    inputs: req.music?.path ? [req.music.path] : [],
+    deps: [main, ...videos, ...voices].map((j) => ({ jobId: j.tempId!, use: 'input' as const })),
+    index,
+  });
 }

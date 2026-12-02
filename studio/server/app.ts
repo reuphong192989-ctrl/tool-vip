@@ -11,6 +11,7 @@ import { composeBatch, type ComposeRequest } from './compose.ts';
 import { maskCredential } from './keypool.ts';
 import { hasRealesrgan, probe, REALESRGAN_MODELS } from './providers/local.ts';
 import { validateProject, type TimelineProject } from './timeline.ts';
+import { composeVoice, type VoiceRequest } from './voice.ts';
 import { ProviderError } from './types.ts';
 import { modelsFor } from './providers/registry.ts';
 import { JobQueue } from './queue.ts';
@@ -72,7 +73,9 @@ export function modelCapabilities(m: ModelInfo) {
         ? ['text', ...(m.supportsFirstFrame ? ['firstFrame'] : []), ...(m.supportsLastFrame ? ['firstLastFrame'] : []), ...(maxRefs > 0 ? ['refs'] : [])]
         : m.kind === 'text'
           ? ['text', ...(maxRefs > 0 ? ['images'] : [])]
-          : [];
+          : m.kind === 'audio'
+            ? ['text']
+            : [];
   return {
     ...m,
     maxRefs,
@@ -410,6 +413,26 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     }
   }
 
+  /** Voice Studio: one speech job per line, then (optional) join + .srt. */
+  function submitVoice(body: VoiceRequest) {
+    const p = providers.get(String(body.provider ?? ''));
+    if (!p) throw new HttpError(400, 'provider không tồn tại');
+    const model = modelsFor(p, settings).find((m) => m.id === body.model);
+    if (!model) throw new HttpError(400, `Model ${body.model} không có trong ${p.id}`);
+    if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
+    let composed;
+    try {
+      composed = composeVoice(body, model, `${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${newId(4)}`);
+    } catch (e) {
+      throw new HttpError(400, (e as Error).message);
+    }
+    try {
+      return { batchId: composed.batchId, lines: composed.lines.length, jobs: queue.addBatch(composed.jobs) };
+    } catch (e) {
+      throw new HttpError(400, (e as Error).message);
+    }
+  }
+
   // ---------- callbacks (webhook push) ----------
 
   async function postCallback(url: string, payload: unknown) {
@@ -482,6 +505,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   ui.post('/batches', wrap((req, res) => res.status(201).json(submit(req.body))));
   ui.post('/tools', wrap((req, res) => res.status(201).json(submitTool(req.body))));
   ui.post('/slideshow', wrap((req, res) => res.status(201).json(submitSlideshow(req.body ?? {}))));
+  ui.post('/voice', wrap((req, res) => res.status(201).json(submitVoice(req.body ?? {}))));
   ui.post('/timeline/render', wrap((req, res) => res.status(201).json(submitTimeline(req.body ?? {}))));
   ui.get('/probe', wrap(async (req, res) => res.json(await probeFile(String(req.query.path ?? '')))));
   ui.post('/queue/:action', (req, res) => {
@@ -508,13 +532,20 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   const writeWithLlm = (req: Request, res: Response) => withLlm(req, res, (deps) => writePrompts((req.body ?? {}) as WriteRequest, deps));
   const planWithLlm = (req: Request, res: Response) => withLlm(req, res, (deps) => planStory((req.body ?? {}) as PlanRequest, deps));
   function renderStory(body: RenderRequest) {
-    checkFiles(body.refs ?? []);
+    checkFiles([...(body.refs ?? []), body.music?.path]);
+    if (body.music?.path && !mimeOf(body.music.path).startsWith('audio/')) throw new HttpError(400, `Không phải tệp âm thanh: ${body.music.path}`);
+    let voiceModel: ModelInfo | undefined;
+    if (body.voice) {
+      const vp = providers.get(String(body.voice.provider ?? ''));
+      voiceModel = vp ? modelsFor(vp, settings).find((m) => m.id === body.voice!.model) : undefined;
+      if (!voiceModel) throw new HttpError(400, `Không có model giọng đọc ${body.voice.provider}/${body.voice.model}`);
+    }
     if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
     try {
       const composed = composeStory(body, characters, (stage) => {
         const p = providers.get(stage.provider);
         return p ? modelsFor(p, settings).find((m) => m.id === stage.model)?.durations : undefined;
-      });
+      }, voiceModel);
       return { batchId: composed.batchId, jobs: queue.addBatch(composed.jobs) };
     } catch (e) {
       throw new HttpError(400, (e as Error).message);
@@ -573,7 +604,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
         if (patch.enabled !== undefined) ps.enabled = !!patch.enabled;
         if (Array.isArray(patch.extraModels))
           ps.extraModels = patch.extraModels
-            .filter((m) => m?.id && ['image', 'video', 'text'].includes(m.kind))
+            .filter((m) => m?.id && ['image', 'video', 'audio', 'text'].includes(m.kind))
             .map((m) => ({ id: String(m.id).trim(), kind: m.kind }));
       }
       await saveSettings(settings);
@@ -633,6 +664,13 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     wrap((req, res) => {
       const r = submitSlideshow(req.body ?? {});
       res.status(201).json({ batchId: r.batchId, statusUrl: `/api/v1/batches/${r.batchId}`, jobs: r.jobs.map((j) => publicJob(j)) });
+    }),
+  );
+  v1.post(
+    '/voice',
+    wrap((req, res) => {
+      const r = submitVoice(req.body ?? {});
+      res.status(201).json({ batchId: r.batchId, lines: r.lines, statusUrl: `/api/v1/batches/${r.batchId}`, jobs: r.jobs.map((j) => publicJob(j)) });
     }),
   );
   v1.post(

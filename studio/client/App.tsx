@@ -6,13 +6,15 @@ import { QueuePage } from './pages/Queue.tsx';
 import { CharactersPage } from './pages/Characters.tsx';
 import { ToolsPage } from './pages/Tools.tsx';
 import { TimelinePage } from './pages/Timeline.tsx';
+import { VoicePage } from './pages/Voice.tsx';
 import { SettingsPage } from './pages/Settings.tsx';
 
-type Page = 'generate' | 'story' | 'timeline' | 'queue' | 'characters' | 'tools' | 'settings';
+type Page = 'generate' | 'story' | 'voice' | 'timeline' | 'queue' | 'characters' | 'tools' | 'settings';
 
 const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: 'generate', label: 'Tạo hàng loạt', icon: '✦' },
   { id: 'story', label: 'Story Machine', icon: '▤' },
+  { id: 'voice', label: 'Voice Studio', icon: '♪' },
   { id: 'timeline', label: 'Timeline', icon: '▭' },
   { id: 'queue', label: 'Hàng đợi', icon: '☰' },
   { id: 'characters', label: 'Nhân vật', icon: '◉' },
@@ -95,6 +97,8 @@ export function App() {
             <GeneratePage />
           ) : page === 'story' ? (
             <StoryPage />
+          ) : page === 'voice' ? (
+            <VoicePage />
           ) : page === 'timeline' ? (
             <TimelinePage />
           ) : page === 'queue' ? (

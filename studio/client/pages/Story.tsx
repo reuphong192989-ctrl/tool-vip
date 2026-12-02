@@ -37,6 +37,17 @@ interface Saved {
   video: Stage;
   subtitles: boolean;
   fontSize: number;
+  voiceOn: boolean;
+  voice: VoicePick;
+}
+
+interface VoicePick {
+  provider: string;
+  model: string;
+  voice: string;
+  speed: number;
+  style: string;
+  videoVolume: number;
 }
 
 const KEY = 'vip-studio.story';
@@ -71,18 +82,27 @@ export function StoryPage() {
   const [video, setVideo] = useState<Stage>(saved.video ?? defaultStage(meta!.providers, 'video'));
   const [subtitles, setSubtitles] = useState(saved.subtitles ?? true);
   const [fontSize, setFontSize] = useState(saved.fontSize ?? 18);
+  const ttsProviders = meta!.providers.filter((p) => p.models.some((m) => m.kind === 'audio'));
+  const [voiceOn, setVoiceOn] = useState(saved.voiceOn ?? false);
+  const [voice, setVoice] = useState<VoicePick>(() => {
+    const p = ttsProviders.find((x) => x.id !== 'mock') ?? ttsProviders[0];
+    const m = p?.models.find((x) => x.kind === 'audio');
+    return saved.voice ?? { provider: p?.id ?? '', model: m?.id ?? '', voice: m?.voices?.[0] ?? '', speed: 1, style: '', videoVolume: 0.3 };
+  });
+  const [music, setMusic] = useState<UploadedFile[]>([]);
+  const [musicVolume, setMusicVolume] = useState(0.25);
   const [planning, setPlanning] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [batchId, setBatchId] = useState('');
 
   useEffect(() => {
     try {
-      const s: Saved = { source, text, scenes, seconds, category, style, narration, title, board, mode, image, video, subtitles, fontSize };
+      const s: Saved = { source, text, scenes, seconds, category, style, narration, title, board, mode, image, video, subtitles, fontSize, voiceOn, voice };
       localStorage.setItem(KEY, JSON.stringify(s));
     } catch {
       /* ignore */
     }
-  }, [source, text, scenes, seconds, category, style, narration, title, board, mode, image, video, subtitles, fontSize]);
+  }, [source, text, scenes, seconds, category, style, narration, title, board, mode, image, video, subtitles, fontSize, voiceOn, voice]);
 
   const llm = meta?.llm.current;
   const setScene = (i: number, patch: Partial<Scene>) => setBoard((b) => b.map((s, k) => (k === i ? { ...s, ...patch } : s)));
@@ -130,6 +150,8 @@ export function StoryPage() {
         image: mode === 'imageToVideo' ? toSpec(image, 'image') : undefined,
         video: toSpec(video, 'video'),
         subtitles: { enabled: subtitles, fontSize },
+        voice: voiceOn ? { provider: voice.provider, model: voice.model, voice: voice.voice || undefined, speed: voice.speed, style: voice.style, videoVolume: voice.videoVolume } : undefined,
+        music: music[0] ? { path: music[0].path, volume: musicVolume } : undefined,
         refs: mode === 'imageToVideo' ? refs.map((f) => f.path) : undefined,
       });
       setBatchId(r.batchId);
@@ -143,7 +165,16 @@ export function StoryPage() {
 
   const importSrt = async (f: File) => setText({ ...text, srt: await f.text() });
   const total = board.reduce((a, s) => a + (Number(s.seconds) || 0), 0);
-  const jobCount = board.length * (mode === 'imageToVideo' ? 2 : 1) + (board.length > 1 ? 1 : 0) + (subtitles && board.some((s) => s.text.trim()) ? 1 : 0);
+  const spoken = board.filter((s) => s.text.trim()).length;
+  const jobCount =
+    board.length * (mode === 'imageToVideo' ? 2 : 1) +
+    (board.length > 1 ? 1 : 0) +
+    (subtitles && spoken ? 1 : 0) +
+    (voiceOn ? spoken : 0) +
+    ((voiceOn && spoken) || music.length ? 1 : 0);
+  const vProvider = ttsProviders.find((p) => p.id === voice.provider);
+  const vModels = vProvider?.models.filter((m) => m.kind === 'audio') ?? [];
+  const vModel = vModels.find((m) => m.id === voice.model) ?? vModels[0];
   const batchJobs = queue.jobs.filter((j) => j.batchId === batchId).sort((a, b) => a.index - b.index || a.createdAt - b.createdAt);
 
   return (
@@ -249,6 +280,75 @@ export function StoryPage() {
                 </select>
               )}
             </div>
+          </div>
+          <div className="panel stack">
+            <h3 style={{ margin: 0 }}>Âm thanh</h3>
+            <label className="check">
+              <input type="checkbox" checked={voiceOn} disabled={!ttsProviders.length} onChange={(e) => setVoiceOn(e.target.checked)} /> Lồng tiếng lời dẫn (đọc ở đầu mỗi cảnh)
+            </label>
+            {voiceOn && vProvider && (
+              <>
+                <div className="fields">
+                  <label className="field">
+                    Nhà cung cấp
+                    <select
+                      value={voice.provider}
+                      onChange={(e) => {
+                        const m = ttsProviders.find((p) => p.id === e.target.value)?.models.find((x) => x.kind === 'audio');
+                        setVoice({ ...voice, provider: e.target.value, model: m?.id ?? '', voice: m?.voices?.[0] ?? '' });
+                      }}
+                    >
+                      {ttsProviders.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    Model
+                    <select value={vModel?.id} onChange={(e) => setVoice({ ...voice, model: e.target.value, voice: vModels.find((m) => m.id === e.target.value)?.voices?.[0] ?? '' })}>
+                      {vModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {!!vModel?.voices?.length && (
+                    <label className="field">
+                      Giọng
+                      <select value={vModel.voices.includes(voice.voice) ? voice.voice : vModel.voices[0]} onChange={(e) => setVoice({ ...voice, voice: e.target.value })}>
+                        {vModel.voices.map((v) => (
+                          <option key={v}>{v}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {vModel?.speeds && (
+                    <label className="field">
+                      Tốc độ ({voice.speed.toFixed(2)}×)
+                      <input type="range" min={0.5} max={2} step={0.05} value={voice.speed} onChange={(e) => setVoice({ ...voice, speed: Number(e.target.value) })} />
+                    </label>
+                  )}
+                  <label className="field">
+                    Tiếng gốc của cảnh ({Math.round(voice.videoVolume * 100)}%)
+                    <input type="range" min={0} max={1} step={0.05} value={voice.videoVolume} onChange={(e) => setVoice({ ...voice, videoVolume: Number(e.target.value) })} />
+                  </label>
+                </div>
+                {vModel?.supportsStyle && (
+                  <input type="text" value={voice.style} onChange={(e) => setVoice({ ...voice, style: e.target.value })} placeholder="Cách đọc, ví dụ: giọng kể chuyện trầm ấm" />
+                )}
+                <div className="hint">Lời dài hơn cảnh sẽ đọc tràn sang cảnh sau: đặt số giây mỗi cảnh đủ cho câu dẫn (khoảng 2,5 từ mỗi giây).</div>
+              </>
+            )}
+            <FileDrop label="Nhạc nền (tuỳ chọn, tự lặp và nhỏ dần ở cuối)" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg" multiple={false} files={music} onChange={setMusic} />
+            {music.length > 0 && (
+              <label className="field">
+                Âm lượng nhạc ({Math.round(musicVolume * 100)}%)
+                <input type="range" min={0} max={1} step={0.05} value={musicVolume} onChange={(e) => setMusicVolume(Number(e.target.value))} />
+              </label>
+            )}
           </div>
         </div>
 

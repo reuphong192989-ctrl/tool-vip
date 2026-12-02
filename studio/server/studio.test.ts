@@ -859,3 +859,122 @@ else ffmpeg -loglevel error -y -i "$IN" -vf "scale=iw*$S:ih*$S" "$OUT" || exit 1
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('voice: sentences, long text chunks, request checks', async () => {
+  const v = await import('./voice.ts');
+  assert.deepEqual(v.splitSentences('Xin chào! Bạn khỏe không? Tôi khỏe… "Thật à?" Vâng'), ['Xin chào!', 'Bạn khỏe không?', 'Tôi khỏe…', '"Thật à?"', 'Vâng']);
+  const long = 'Một câu ngắn. ' + 'chữ '.repeat(40).trim() + ', thêm nữa ' + 'từ '.repeat(30).trim() + '.';
+  const parts = v.chunkText(long, 80);
+  assert.ok(parts.every((p) => p.length <= 81), parts.join(' | '));
+  assert.equal(parts.join(' ').replace(/\s+/g, ' '), long.replace(/\s+/g, ' '));
+  assert.deepEqual(v.voiceLines({ provider: 'x', model: 'y', text: 'A một. B hai.\n\n  C ba  \n', split: 'sentence' }), ['A một.', 'B hai.', 'C ba']);
+  const model = { id: 'm', label: 'M', kind: 'audio' as const, voices: ['A', 'B'], speeds: true, supportsStyle: false, maxChars: 100 };
+  const r = v.composeVoice({ provider: 'mock', model: 'm', text: 'một\nhai\nba', voice: 'B', speed: 1.5, style: 'vui', gap: 0.5 }, model, 'b1');
+  assert.equal(r.jobs.length, 4);
+  assert.deepEqual(r.jobs[0].params, { voice: 'B', speed: 1.5 }, 'style dropped: model does not take it');
+  assert.deepEqual(r.jobs[3].tool, { op: 'audioJoin', gap: 0.5, cues: ['một', 'hai', 'ba'] });
+  assert.equal(v.composeVoice({ provider: 'mock', model: 'm', text: 'một\nhai', join: false }, model, 'b2').jobs.length, 2);
+  assert.throws(() => v.composeVoice({ provider: 'mock', model: 'm', text: 'x', voice: 'Z' }, model, 'b3'), /Giọng "Z"/);
+  assert.throws(() => v.composeVoice({ provider: 'mock', model: 'm', text: '  \n ' }, model, 'b4'), /Chưa có nội dung/);
+  assert.throws(() => v.composeVoice({ provider: 'mock', model: 'm', text: 'x', speed: 9 }, model, 'b5'), /Tốc độ/);
+});
+
+test('HTTP: voice batch, join with pauses and an srt on real clip lengths', { skip: !hasFfmpeg && 'ffmpeg missing' }, async () => {
+  const { providers, settings, queue, chars } = await setup();
+  const { probe } = await import('./providers/local.ts');
+  const { parseSrt } = await import('./srt.ts');
+  const app = createApp({ providers, settings, queue, characters: chars });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const h = { 'Content-Type': 'application/json', 'X-API-Key': settings.apiKey };
+  try {
+    const models = (await (await fetch(`${base}/models`, { headers: h })).json()) as { id: string; models: { id: string; modes: string[]; voices?: string[] }[] }[];
+    const tts = models.find((p) => p.id === 'mock')!.models.find((m) => m.id === 'mock-tts')!;
+    assert.deepEqual(tts.modes, ['text']);
+    assert.deepEqual(tts.voices, ['Trầm', 'Cao']);
+    // 5 words = 2 s, 10 words = 4 s at speed 1 (mock reads 2.5 words per second)
+    const text = 'một hai ba bốn năm\nmột hai ba bốn năm sáu bảy tám chín mười';
+    let r = await fetch(`${base}/voice`, { method: 'POST', headers: h, body: JSON.stringify({ provider: 'mock', model: 'mock-tts', text, voice: 'Cao', gap: 0.5 }) });
+    assert.equal(r.status, 201, await r.clone().text());
+    const { batchId, lines } = (await r.json()) as { batchId: string; lines: number };
+    assert.equal(lines, 2);
+    await waitBatch(queue, batchId, 60_000);
+    const jobs = queue.list({ batchId }).sort((a, b) => a.index - b.index);
+    for (const j of jobs) assert.equal(j.status, 'done', j.error);
+    assert.match(jobs[0].outputs[0], /\.wav$/);
+    const [mp3, srt] = jobs[2].outputs.map((o) => resolveFile(o, settings.outputDir));
+    assert.match(mp3, /\.mp3$/);
+    const meta = await probe(mp3);
+    assert.ok(Math.abs(meta.duration - 6.5) < 0.15, `duration ${meta.duration}`);
+    const cues = parseSrt(fs.readFileSync(srt, 'utf8'));
+    assert.equal(cues.length, 2);
+    assert.ok(Math.abs(cues[0].end - 2) < 0.05 && Math.abs(cues[1].start - 2.5) < 0.05 && Math.abs(cues[1].end - 6.5) < 0.1, JSON.stringify(cues));
+    // checks before queueing
+    r = await fetch(`${base}/voice`, { method: 'POST', headers: h, body: JSON.stringify({ provider: 'mock', model: 'mock-image', text: 'x' }) });
+    assert.equal(r.status, 400);
+    r = await fetch(`${base}/voice`, { method: 'POST', headers: h, body: JSON.stringify({ provider: 'mock', model: 'mock-tts', text: 'x', voice: 'nope' }) });
+    assert.equal(r.status, 400);
+    r = await fetch(`${base}/voice`, { method: 'POST', headers: h, body: JSON.stringify({ provider: 'nope', model: 'mock-tts', text: 'x' }) });
+    assert.equal(r.status, 400);
+  } finally {
+    server.close();
+    await queue.close();
+  }
+});
+
+test('story render with voice-over and music: voices start with their scenes, length kept', { skip: !hasFfmpeg && 'ffmpeg missing' }, async () => {
+  const { queue, chars, settings, providers } = await setup();
+  const { composeStory } = await import('./story.ts');
+  const { probe, run } = await import('./providers/local.ts');
+  const tts = providers.get('mock')!.models.find((m) => m.id === 'mock-tts')!;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mix-'));
+  const music = path.join(resolveFile('uploads/x', settings.outputDir), '..', 'music-test.wav');
+  await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'sine=f=800:d=1.5', music]);
+  try {
+    const { batchId, jobs } = composeStory(
+      {
+        scenes: [
+          { text: 'một hai ba', image: 'a', video: 'red', seconds: 4 },
+          { text: '', image: 'b', video: 'blue', seconds: 4 },
+          { text: 'bốn năm sáu bảy tám', image: 'c', video: 'green', seconds: 4 },
+        ],
+        mode: 'video',
+        video: { provider: 'mock', model: 'mock-video' },
+        subtitles: { enabled: true },
+        voice: { provider: 'mock', model: 'mock-tts', voice: 'Cao', style: 'vui' },
+        music: { path: 'uploads/music-test.wav', volume: 0.2 },
+      },
+      chars,
+      () => [2, 4],
+      tts,
+    );
+    assert.deepEqual(jobs.map((j) => j.model), ['mock-video', 'mock-video', 'mock-video', 'concat', 'subtitles', 'mock-tts', 'mock-tts', 'storyMix']);
+    const mix = jobs[7];
+    assert.deepEqual(mix.tool?.storyMix, { music: true, scenes: 3, voiceAt: [0, 2], videoVolume: 0.3, voiceVolume: 1, musicVolume: 0.2 });
+    assert.deepEqual(mix.inputs, ['uploads/music-test.wav']);
+    assert.deepEqual(mix.deps.map((d) => d.jobId), [jobs[4], jobs[0], jobs[1], jobs[2], jobs[5], jobs[6]].map((j) => j.tempId));
+    assert.deepEqual(jobs[5].params, { voice: 'Cao', style: 'vui' });
+    queue.addBatch(jobs);
+    await waitBatch(queue, batchId, 90_000);
+    const list = queue.list({ batchId });
+    assert.ok(list.every((j) => j.status === 'done'), JSON.stringify(list.map((j) => [j.model, j.status, j.error])));
+    const out = list.find((j) => j.model === 'storyMix')!;
+    const meta = await probe(resolveFile(out.outputs[0], settings.outputDir));
+    assert.ok(Math.abs(meta.duration - 12) < 0.3, `duration ${meta.duration}`);
+    assert.ok(meta.hasAudio);
+    // voice 2 (scene 3) is 2 s long and starts at 8 s: loud tone there, the scene's own sound turned down elsewhere
+    const vol = async (ss: number) => {
+      const r = spawnSync('ffmpeg', ['-hide_banner', '-ss', String(ss), '-t', '1', '-i', resolveFile(out.outputs[0], settings.outputDir), '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8' });
+      return Number(r.stderr.match(/mean_volume: (-?[\d.]+) dB/)?.[1]);
+    };
+    const during = await vol(8.3);
+    const after = await vol(10.8);
+    assert.ok(during > after + 3, `voice ${during} dB vs scene sound ${after} dB`);
+    assert.throws(() => composeStory({ scenes: [{ text: '', image: 'a', video: 'b', seconds: 2 }], mode: 'video', video: { provider: 'mock', model: 'mock-video' }, voice: { provider: 'mock', model: 'mock-tts' } }, chars, () => undefined, tts), /lời dẫn/);
+  } finally {
+    await queue.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(music, { force: true });
+  }
+});

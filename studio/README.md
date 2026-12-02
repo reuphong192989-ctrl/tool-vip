@@ -33,7 +33,8 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
   - *Ảnh → Video*: tạo ảnh rồi dựng video từ chính ảnh đó. Viết `prompt ảnh || prompt video` nếu muốn tách hai prompt.
   - *Nối cảnh*: cảnh N bắt đầu từ khung hình cuối của cảnh N-1.
   - Tuỳ chọn tự ghép tất cả video thành một file.
-- **Story Machine**: chủ đề, kịch bản hoặc file phụ đề `.srt` → LLM lên storyboard (mỗi cảnh: lời dẫn, prompt ảnh khung đầu, prompt video, số giây) → bạn sửa, đổi thứ tự, thêm/xoá cảnh → một lô: ảnh → video từng cảnh (hoặc nối cảnh, hoặc chỉ video) → ghép → chèn phụ đề. Phụ đề khớp **độ dài thật** của từng clip (model trả 8 giây dù bạn muốn 7 thì phụ đề vẫn đúng), kèm file `.srt`. Số giây mỗi cảnh tự làm tròn về thời lượng model nhận.
+- **Story Machine**: chủ đề, kịch bản hoặc file phụ đề `.srt` → LLM lên storyboard (mỗi cảnh: lời dẫn, prompt ảnh khung đầu, prompt video, số giây) → bạn sửa, đổi thứ tự, thêm/xoá cảnh → một lô: ảnh → video từng cảnh (hoặc nối cảnh, hoặc chỉ video) → ghép → chèn phụ đề. Phụ đề khớp **độ dài thật** của từng clip (model trả 8 giây dù bạn muốn 7 thì phụ đề vẫn đúng), kèm file `.srt`. Số giây mỗi cảnh tự làm tròn về thời lượng model nhận. Tuỳ chọn **lồng tiếng** (mỗi lời dẫn đọc bằng model giọng đọc, đặt ở đầu cảnh của nó, tiếng gốc của cảnh nhỏ lại) và **nhạc nền** (tự lặp, nhỏ dần ở cuối).
+- **Voice Studio**: văn bản → giọng đọc, mỗi dòng (hoặc mỗi câu) một đoạn, chạy trong hàng đợi với key và giới hạn của nhà cung cấp. Chọn giọng, tốc độ, cách đọc (tuỳ model). Ghép thành một mp3 với khoảng nghỉ tuỳ chọn, kèm `.srt` khớp độ dài thật của từng đoạn; đưa thẳng vào Timeline. Mở được `.txt` hoặc `.srt`. Model: Gemini 2.5 Flash/Pro TTS (30 giọng, đọc tiếng Việt), OpenAI gpt-4o-mini-tts, tts-1, tts-1-hd.
 - **Trợ lý viết prompt**: viết ý tưởng ngắn (mỗi dòng một ý, hoặc một ý ra nhiều biến thể), kèm ảnh cho LLM xem nếu muốn; chọn loại prompt (chân dung, sản phẩm, điện ảnh, character sheet, cảnh hội thoại, MV, UGC…) và ngôn ngữ. Thẻ `[8s]`, `[9:16]` và `@nhân vật` được giữ nguyên. LLM chọn trong Cài đặt (Gemini, OpenAI, xAI hoặc adapter riêng có hàm `complete()`), dùng chung key và giới hạn với nhà cung cấp đó.
 - **Thẻ trong dòng** ghi đè thiết lập chung: `[8s]` `[9:16]` `[x3]` `[seed:42]` `[1080p]` `[no: chữ, logo]`.
 - **Nhập** `.txt` (mỗi dòng một prompt, `#` là ghi chú) `.csv` hoặc Excel `.xlsx` (trang tính đầu tiên; cột `prompt`, tuỳ chọn `aspect`, `duration`, `seed`, `count`).
@@ -89,7 +90,8 @@ Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <ke
 | `GET/POST` | `/api/v1/characters` | |
 | `POST` | `/api/v1/prompts/write` | Trợ lý viết prompt, xem bên dưới |
 | `POST` | `/api/v1/story/plan` | Story Machine: lên storyboard, xem bên dưới |
-| `POST` | `/api/v1/story/render` | Story Machine: storyboard → một lô (cảnh, ghép, phụ đề) |
+| `POST` | `/api/v1/story/render` | Story Machine: storyboard → một lô (cảnh, ghép, phụ đề). Thêm `"voice": { "provider", "model", "voice", "speed", "style", "videoVolume": 0.3 }` để lồng tiếng, `"music": { "path": "uploads/…mp3", "volume": 0.25 }` cho nhạc nền |
+| `POST` | `/api/v1/voice` | `{ "provider": "gemini", "model": "gemini-2.5-flash-preview-tts", "text": "…" (hoặc "lines": […]), "split": "line\|sentence", "voice": "Kore", "speed", "style", "join": true, "gap": 0.3 }` → một job đọc mỗi đoạn + một job ghép (mp3 + `.srt`). Giọng có sẵn: `voices` của model trong `/api/v1/models` |
 | `POST` | `/api/v1/queue/run|pause|stop` | |
 | `GET` | `/api/v1/models` | Nhà cung cấp và năng lực từng model, xem bên dưới |
 | `POST` | `/api/v1/jobs/move` | `{ "ids": [...], "to": "top" \| "bottom" }`: job đang chờ chạy trước / sau mọi job khác, giữ thứ tự trong `ids` |
@@ -189,6 +191,6 @@ Callback gửi `{"event":"job.finished","job":{…}}` cho từng job và `{"even
 ## Chưa làm
 
 - Nâng độ phân giải: chưa có các model ngoài Real-ESRGAN (UltraSharp, Remacri…) và chưa có khung so sánh trước/sau; phần Real-ESRGAN đã kiểm bằng chương trình giả lập cùng dòng lệnh, **chưa chạy với bản Real-ESRGAN thật**.
-- Nhạc nền và lồng tiếng cho Story Machine (chờ Voice Studio); timeline chưa có nhiều track video chồng nhau, chữ/logo đè hình, xuất sang CapCut.
+- Voice Studio: chưa có nhân bản giọng, chưa có nhiều người nói trong một đoạn; các model giọng đọc **chưa chạy với key thật**. Timeline chưa có nhiều track video chồng nhau, chữ/logo đè hình, xuất sang CapCut.
 - Đóng gói thành app desktop (Electron/Tauri): cấu trúc server + giao diện web đã sẵn để bọc.
 - Các adapter Gemini/OpenAI/xAI viết theo SDK và tài liệu chính thức nhưng **chưa chạy thử với key thật**; luồng đầu-cuối đã kiểm bằng provider thử nghiệm.

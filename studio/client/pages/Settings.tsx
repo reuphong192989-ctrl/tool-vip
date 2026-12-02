@@ -10,7 +10,7 @@ interface ProviderSettingsView {
   perCredential: number;
   startGapMs: number;
   maxAttempts: number;
-  extraModels: { id: string; kind: 'image' | 'video' | 'text' }[];
+  extraModels: { id: string; kind: 'image' | 'video' | 'audio' | 'text' }[];
 }
 
 interface SettingsView {
@@ -126,7 +126,7 @@ function ProviderCard({ id, label, needsCredential, s, onSaved }: { id: string; 
       {id !== 'local' && id !== 'mock' && (
         <label className="field">
           <span>
-            Model mới tự thêm (mỗi dòng <code>image:model-id</code>, <code>video:model-id</code> hoặc <code>text:model-id</code> cho trợ lý viết prompt)
+            Model mới tự thêm (mỗi dòng <code>image:model-id</code>, <code>video:model-id</code>, <code>audio:model-id</code> cho giọng đọc hoặc <code>text:model-id</code> cho trợ lý viết prompt)
           </span>
           <textarea value={extra} onChange={(e) => setExtra(e.target.value)} style={{ minHeight: 50 }} placeholder="video:veo-4.0-generate-preview" />
         </label>
