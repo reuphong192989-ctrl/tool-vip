@@ -1236,3 +1236,33 @@ test('HTTP: Chrome extension bridge for Flow / Meta web jobs', async () => {
     await queue.close();
   }
 });
+
+test('Bridge: several accounts of one site work side by side', async () => {
+  const { Bridge } = await import('./bridge.ts');
+  const b = new Bridge();
+  const ctx = () => ({ signal: new AbortController().signal, log: () => {}, progress: () => {} }) as never;
+  const req = (prompt: string) => ({ kind: 'image', model: 'meta-image', prompt, params: {}, refs: [] }) as never;
+  assert.equal(b.capacity('meta'), 0);
+  const p1 = b.run('meta', req('một'), ctx());
+  const p2 = b.run('meta', req('hai'), ctx());
+  const t1 = b.poll('meta', { id: 'app-a', label: 'Muse 1' });
+  const t2 = b.poll('meta', { id: 'app-b', label: 'Muse 2' });
+  assert.ok(t1 && t2 && t1.id !== t2.id, 'each account gets its own job');
+  assert.equal(b.capacity('meta'), 2);
+  assert.equal(b.poll('meta', { id: 'app-c' }), null, 'nothing left');
+  b.heartbeat(t1.id, { state: 'blocked', message: 'CAPTCHA' });
+  let st = b.status().meta;
+  assert.equal(st.clients.find((c) => c.label === 'Muse 1')?.state, 'blocked');
+  assert.equal(st.clients.find((c) => c.label === 'Muse 2')?.working, true);
+  // a blocked window does not take new work
+  assert.equal(b.poll('meta', { id: 'app-a', state: 'blocked' }), null);
+  // a window that reloads mid-job gives its job back and takes up the next waiting one (here: the same)
+  assert.equal(b.poll('meta', { id: 'app-b' })?.id, t2.id);
+  assert.equal(b.poll('meta', { id: 'app-c', label: 'Muse 3' }), null);
+  b.complete(t1.id, [{ data: Buffer.from('x'), mimeType: 'image/png' }]);
+  b.complete(t2.id, [{ data: Buffer.from('y'), mimeType: 'image/png' }]);
+  assert.equal((await p1).length, 1);
+  assert.equal((await p2).length, 1);
+  st = b.status().meta;
+  assert.equal(st.working + st.waiting, 0);
+});

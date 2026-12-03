@@ -91,6 +91,7 @@ Có sẵn:
 - **Thử nghiệm** (offline, không tốn phí).
 - **Công cụ trên máy** (ffmpeg).
 - **Google Flow** và **Meta AI** bằng tài khoản của bạn, qua tiện ích Chrome trong [`extension/`](extension/README.md): tiện ích nhập prompt vào tab bạn đã đăng nhập, bấm tạo và gửi kết quả về hàng đợi; gặp CAPTCHA hay báo giới hạn thì dừng chờ bạn.
+  Trong app desktop có thể đăng nhập nhiều tài khoản (Cài đặt › Tài khoản), mỗi tài khoản một cửa sổ riêng; hàng đợi chạy mỗi tài khoản một việc cùng lúc.
 
 Để thêm nguồn riêng, xem [`server/providers/plugins/README.md`](server/providers/plugins/README.md). Sao chép `_template.ts`, thực thi hàm `generate()`, khởi động lại là có trong giao diện, hàng đợi và API. Adapter trùng `id` với adapter có sẵn sẽ thay thế nó. Hàng đợi lo phần xoay vòng thông tin xác thực, giới hạn luồng, thử lại và lưu tệp.
 
@@ -219,5 +220,5 @@ Callback gửi `{"event":"job.finished","job":{…}}` cho từng job và `{"even
 - Workflow: chưa có node Timeline/Slideshow/Story, chưa có điều kiện rẽ nhánh hay vòng lặp, chưa xem nhật ký theo node (xem ở Hàng đợi).
 - App desktop: chưa tự cập nhật, chưa kèm ffmpeg trong bộ cài; ký số cần chứng chỉ của bạn (đã có sẵn đường ký trên GitHub Actions).
 - Tiếng Anh: mới dịch khung ứng dụng, Hàng đợi, Cài đặt; các trang khác và thông báo lỗi từ server vẫn là tiếng Việt.
-- Tiện ích Chrome cho Google Flow / Meta AI: đã kiểm đầu-cuối trên một trang giả lập (nhập prompt, nhận ảnh, dừng khi gặp CAPTCHA, báo lỗi khi bị từ chối) nhưng **chưa chạy trên trang Flow/Meta thật**; nếu tiện ích không tìm đúng ô/nút, dùng "Dạy vị trí". Chưa hỗ trợ chọn model/tỉ lệ từ VIP Studio (dùng thiết lập đang chọn trên trang).
+- Tiện ích Chrome cho Google Flow / Meta AI: đã kiểm đầu-cuối trên một trang giả lập (nhập prompt, nhận ảnh, dừng khi gặp CAPTCHA, báo lỗi khi bị từ chối) nhưng **chưa chạy trên trang Flow/Meta thật** (đăng nhập nhiều tài khoản trong app desktop cũng mới kiểm trên trang giả lập: 2 tài khoản chạy song song); nếu tiện ích không tìm đúng ô/nút, dùng "Dạy vị trí". Chưa hỗ trợ chọn model/tỉ lệ từ VIP Studio (dùng thiết lập đang chọn trên trang).
 - Các adapter Gemini/OpenAI/xAI viết theo SDK và tài liệu chính thức nhưng **chưa chạy thử với key thật**; luồng đầu-cuối đã kiểm bằng provider thử nghiệm.

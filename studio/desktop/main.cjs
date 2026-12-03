@@ -3,7 +3,7 @@
  * local port, then shows its web interface in a window. Data stays in the usual data folder (~/VIP Studio or
  * STUDIO_DATA_DIR), so the desktop app and `npm start` share settings, queue and outputs.
  */
-const { app, BrowserWindow, shell, dialog } = require('electron');
+const { app, BrowserWindow, shell, dialog, ipcMain, session } = require('electron');
 const { spawn } = require('node:child_process');
 const net = require('node:net');
 const path = require('node:path');
@@ -12,6 +12,18 @@ const studioDir = app.isPackaged ? path.join(process.resourcesPath, 'studio') : 
 let server = null;
 let win = null;
 let log = '';
+let base = '';
+
+const accounts = require('./accounts.cjs')({
+  app,
+  BrowserWindow,
+  ipcMain,
+  session,
+  getBase: () => base,
+  getMainWindow: () => win,
+  extDir: path.join(studioDir, 'extension'),
+  iconPath: path.join(__dirname, 'logo.png'),
+});
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => {
@@ -79,9 +91,13 @@ async function createWindow() {
     title: 'VIP Studio',
     autoHideMenuBar: true,
     icon: path.join(__dirname, 'logo.png'),
-    webPreferences: { contextIsolation: true, sandbox: true },
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload-main.cjs') },
   });
-  win.on('closed', () => (win = null));
+  // Closing the studio window quits the app, account windows included (they reopen next time).
+  win.on('closed', () => {
+    win = null;
+    app.quit();
+  });
   // Links to other sites open in the normal browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (!url.startsWith('http://127.0.0.1')) void shell.openExternal(url);
@@ -90,7 +106,9 @@ async function createWindow() {
   await win.loadFile(path.join(__dirname, 'loading.html'));
   try {
     const url = await startServer();
+    base = url;
     if (win) await win.loadURL(url);
+    accounts.restore();
   } catch (e) {
     showError(`Không khởi động được server: ${e.message}`);
   }

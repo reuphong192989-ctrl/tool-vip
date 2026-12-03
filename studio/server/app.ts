@@ -733,7 +733,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     });
   v1.get('/bridge/poll', (req, res) => {
     const state = ['idle', 'working', 'blocked', 'paused'].includes(String(req.query.state)) ? (String(req.query.state) as 'idle') : 'idle';
-    res.json({ task: bridge.poll(siteOf(req.query.site), { version: String(req.query.version ?? ''), state, message: req.query.message ? String(req.query.message).slice(0, 300) : undefined }) });
+    res.json({ task: bridge.poll(siteOf(req.query.site), { id: req.query.client ? String(req.query.client).slice(0, 80) : undefined, label: req.query.label ? String(req.query.label).slice(0, 60) : undefined, version: String(req.query.version ?? ''), state, message: req.query.message ? String(req.query.message).slice(0, 300) : undefined }) });
   });
   v1.post(
     '/bridge/tasks/:id/heartbeat',

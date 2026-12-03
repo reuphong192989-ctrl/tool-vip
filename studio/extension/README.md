@@ -12,6 +12,13 @@ Tiện ích này cho VIP Studio dùng **tài khoản Google Flow / Meta AI của
 
 Chọn trước trên trang những gì muốn dùng chung cho cả lô (model, tỉ lệ khung, số ảnh, thời lượng video): tiện ích chỉ nhập prompt và ảnh tham chiếu/khung đầu, không đổi các thiết lập đó.
 
+## Nhiều tài khoản
+
+- **Trong app desktop** (khuyên dùng): Cài đặt › *Tài khoản Meta AI / Google Flow trong app* › chọn trang, đặt tên (vd. *Muse 1*) › **Thêm tài khoản**. Một cửa sổ riêng mở ra; bạn đăng nhập một lần, app giữ phiên đăng nhập trong bộ nhớ riêng của cửa sổ đó (không lưu mật khẩu). Thêm đủ 5 tài khoản thì hàng đợi chạy 5 việc cùng lúc, mỗi tài khoản một việc. Cửa sổ có thể thu nhỏ; đóng app rồi mở lại, các cửa sổ đang mở tự mở lại. *Xóa* một tài khoản là xóa luôn phiên đăng nhập của nó.
+- **Trên Chrome**: mỗi tài khoản một hồ sơ Chrome (Profile) riêng, mỗi hồ sơ cài tiện ích và đặt *Tên hiển thị* khác nhau trong cửa sổ tiện ích. Mỗi tab đang bấm Chạy nhận một việc.
+
+Một tài khoản báo hết lượt thì chỉ cửa sổ/tab đó dừng chờ bạn; các tài khoản khác vẫn chạy. Hết lượt hẳn thì đóng cửa sổ tài khoản đó.
+
 ## Khi trang thay đổi giao diện
 
 Tiện ích tự đoán ô nhập prompt, nút tạo và ảnh/video mới. Nếu đoán sai, bấm **Dạy vị trí** trên bảng rồi lần lượt bấm vào ô prompt, nút tạo, và (không bắt buộc, Esc để bỏ qua) vùng hiện kết quả. Vị trí được lưu riêng cho từng trang.

@@ -27,7 +27,10 @@
     "files": [
       "main.cjs",
       "loading.html",
-      "logo.png"
+      "logo.png",
+      "accounts.cjs",
+      "preload-main.cjs",
+      "preload-site.cjs"
     ],
     "extraResources": [
       {
@@ -41,6 +44,10 @@
           "**/*",
           "!**/*.test.ts"
         ]
+      },
+      {
+        "from": "../extension",
+        "to": "studio/extension"
       },
       {
         "from": "staging/package.json",

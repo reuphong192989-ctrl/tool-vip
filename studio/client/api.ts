@@ -175,7 +175,17 @@ export function countPrompts(text: string, csv: boolean) {
   return text.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('#') && !l.trim().startsWith('//')).length;
 }
 
+export interface BridgeClient {
+  id: string;
+  label?: string;
+  connected: boolean;
+  version?: string;
+  state: string;
+  message?: string;
+  working: boolean;
+}
 export interface BridgeSite {
+  clients: BridgeClient[];
   connected: boolean;
   lastSeen: number;
   version?: string;
@@ -206,3 +216,24 @@ export function useBridge(): BridgeStatus | null {
   }, []);
   return s;
 }
+
+/** Accounts inside the desktop app (Settings › Tài khoản); undefined in a normal browser. */
+export interface DesktopAccount {
+  id: string;
+  site: 'meta' | 'flow';
+  name: string;
+  open: boolean;
+  /** Its id in the bridge status. */
+  client: string;
+}
+interface DesktopApi {
+  accounts: {
+    list(): Promise<DesktopAccount[]>;
+    add(site: 'meta' | 'flow', name: string): Promise<DesktopAccount[]>;
+    open(id: string): Promise<DesktopAccount[]>;
+    close(id: string): Promise<DesktopAccount[]>;
+    rename(id: string, name: string): Promise<DesktopAccount[]>;
+    remove(id: string): Promise<DesktopAccount[]>;
+  };
+}
+export const desktop = (globalThis as { vsDesktop?: DesktopApi }).vsDesktop;

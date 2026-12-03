@@ -20,6 +20,11 @@ Nhà cung cấp: Gemini, OpenAI Images, xAI, thử nghiệm, công cụ trên m�
 - Đã kiểm đầu-cuối trên **trang giả lập** (Playwright + Xvfb, route `labs.google` sang trang giả). **Chưa chạy trên trang Flow/Meta thật.**
 - Người dùng nói đã đăng nhập Meta trên Chrome và muốn Claude vào xem. Phiên đám mây không có máy tính nào được kết nối và không có công cụ Claude in Chrome. Đã đề nghị 3 cách: tự dùng tiện ích; mở phiên Claude trên máy họ (Claude Desktop có Claude in Chrome, hoặc `claude remote-control`); hoặc thêm nút "Báo cáo trang" trong tiện ích chụp cấu trúc ô nhập/nút/vùng kết quả (không nội dung cá nhân) để dán lại. Người dùng chưa chọn.
 
+## Nhiều tài khoản trong app desktop (2026-12-03)
+- Người dùng có 5 tài khoản Meta (Muse) và muốn đăng nhập ngay trong app. Đã làm: `desktop/accounts.cjs` (mỗi tài khoản một BrowserWindow với partition `persist:account-<id>`, người dùng tự đăng nhập), `desktop/preload-site.cjs` (chạy `extension/content.js` trong isolated world với shim `chrome.*` qua IPC), `desktop/preload-main.cjs` (`window.vsDesktop.accounts`), bảng *Tài khoản* trong Cài đặt.
+- Bridge phân biệt từng tab/tài khoản (`client`, `label`); hàng đợi chạy song song bằng số tài khoản đang kết nối. Lỗi giới hạn của một tài khoản báo về là `transient` để không làm nghỉ các tài khoản khác.
+- Đã kiểm bằng Playwright `_electron` với trang meta.ai giả (protocol.handle): 2 tài khoản, 4 job, chạy 2 việc cùng lúc. Chưa kiểm với Meta thật. App không đổi user agent hay giả trình duyệt; nếu Meta/Google từ chối đăng nhập trong cửa sổ app thì dùng tiện ích Chrome.
+
 ## Nguyên tắc bắt buộc (người dùng đã đồng ý, giữ nguyên)
 - Không viết phần lấy token reCAPTCHA, đọc/xuất cookie ra ngoài trình duyệt, hay né chống bot (giả vân tay trình duyệt, ngẫu nhiên hoá để tránh bị phát hiện). Người dùng từng đề nghị "đổi nguyên tắc" để làm như đối thủ: đã từ chối phần lõi này.
 - Gặp CAPTCHA thì dừng lại, báo người dùng; không giải hay né CAPTCHA.

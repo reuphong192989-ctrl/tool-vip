@@ -55,8 +55,12 @@ async function upload(id, items) {
 }
 
 const handlers = {
-  poll: ({ site, state, message }) =>
-    api(`/bridge/poll?site=${site}&state=${state || 'idle'}&version=${VERSION}${message ? `&message=${encodeURIComponent(message)}` : ''}`),
+  poll: async ({ site, state, message, client }) => {
+    const { label } = await chrome.storage.local.get('label');
+    const q = new URLSearchParams({ site, state: state || 'idle', version: VERSION, client: client || 'default', label: label || 'Chrome' });
+    if (message) q.set('message', message);
+    return api(`/bridge/poll?${q}`);
+  },
   heartbeat: ({ id, state, message, progress }) => api(`/bridge/tasks/${id}/heartbeat`, json({ state, message, progress })),
   fail: ({ id, kind, message }) => api(`/bridge/tasks/${id}/fail`, json({ kind, message })),
   release: ({ id }) => api(`/bridge/tasks/${id}/release`, json({})),

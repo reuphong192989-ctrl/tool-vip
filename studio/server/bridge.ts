@@ -39,6 +39,8 @@ export interface BridgeTaskView {
 interface Task extends BridgeTaskView {
   createdAt: number;
   claimedAt?: number;
+  /** The tab / account window working on it. */
+  claimedBy?: string;
   lastBeat?: number;
   state?: 'working' | 'blocked';
   message?: string;
@@ -48,6 +50,10 @@ interface Task extends BridgeTaskView {
 }
 
 export interface ClientState {
+  id: string;
+  site: Site;
+  /** Account name shown in the studio ("Chrome" for the extension unless set). */
+  label?: string;
   lastSeen: number;
   version?: string;
   state: 'idle' | 'working' | 'blocked' | 'paused';
@@ -63,7 +69,8 @@ const b64 = (f: { path: string; mimeType: string; data: Buffer }): BridgeFile =>
 
 export class Bridge {
   private tasks = new Map<string, Task>();
-  private clients = new Map<Site, ClientState>();
+  /** One entry per tab / account window, keyed by the id it sends with each poll. */
+  private clients = new Map<string, ClientState>();
 
   /** Called by the web provider adapters: resolves with the files the extension sends back. */
   run(site: Site, req: GenRequest, ctx: GenContext): Promise<GenOutput[]> {
@@ -95,25 +102,44 @@ export class Bridge {
     });
   }
 
+  private connected(site: Site) {
+    const now = Date.now();
+    return [...this.clients.values()].filter((c) => c.site === site && now - c.lastSeen < ONLINE_MS);
+  }
+
   online(site: Site) {
-    const c = this.clients.get(site);
-    return !!c && Date.now() - c.lastSeen < ONLINE_MS;
+    return this.connected(site).length > 0;
+  }
+
+  /** How many jobs of this site can run at once: one per connected tab / account window. */
+  capacity(site: Site) {
+    return this.connected(site).length;
   }
 
   /** The extension asks for the next task of its site. */
-  poll(site: Site, client: { version?: string; state?: ClientState['state']; message?: string }): BridgeTaskView | null {
+  poll(site: Site, client: { id?: string; label?: string; version?: string; state?: ClientState['state']; message?: string }): BridgeTaskView | null {
     const now = Date.now();
-    this.clients.set(site, { lastSeen: now, version: client.version, state: client.state ?? 'idle', message: client.message });
-    if (client.state === 'paused') return null;
+    const cid = `${site}:${client.id || 'default'}`;
+    this.clients.set(cid, { id: cid, site, label: client.label, lastSeen: now, version: client.version, state: client.state ?? 'idle', message: client.message });
+    if (client.state === 'paused' || client.state === 'blocked') return null;
+    // A tab asking for work is not working on anything else: give back what it held (page reloaded mid-job).
+    for (const t of this.tasks.values())
+      if (t.claimedBy === cid) {
+        t.claimedAt = undefined;
+        t.claimedBy = undefined;
+        t.state = undefined;
+        t.ctx.log('Tab trước đó đã tải lại: giao lại việc');
+      }
     for (const t of this.tasks.values()) {
       if (t.site !== site) continue;
       const stale = t.claimedAt && now - (t.lastBeat ?? t.claimedAt) > LEASE_MS;
       if (t.claimedAt && !stale) continue;
       if (stale) t.ctx.log('Tab trước không còn phản hồi: giao lại việc');
       t.claimedAt = now;
+      t.claimedBy = cid;
       t.lastBeat = now;
       t.state = 'working';
-      t.ctx.log('Tiện ích đã nhận việc');
+      t.ctx.log(client.label ? `Tài khoản "${client.label}" đã nhận việc` : 'Tiện ích đã nhận việc');
       t.ctx.progress(0.05);
       const { id, kind, model, prompt, params, refs, firstFrame } = t;
       return { id, site, kind, model, prompt, params, refs, firstFrame };
@@ -136,7 +162,7 @@ export class Bridge {
     t.state = beat.state ?? t.state;
     t.message = beat.message ?? t.message;
     if (typeof beat.progress === 'number') t.ctx.progress(0.05 + Math.max(0, Math.min(1, beat.progress)) * 0.9);
-    const c = this.clients.get(t.site);
+    const c = t.claimedBy ? this.clients.get(t.claimedBy) : undefined;
     if (c) Object.assign(c, { lastSeen: Date.now(), state: beat.state === 'blocked' ? 'blocked' : 'working', message: beat.message });
     return true;
   }
@@ -152,7 +178,9 @@ export class Bridge {
   fail(id: string, kind: string, message: string) {
     const t = this.get(id);
     this.tasks.delete(id);
-    const k = (['policy', 'invalid', 'rate_limit', 'transient'] as const).find((x) => x === kind) ?? 'transient';
+    // A limit on one account must not pause the others (they all share the queue's one placeholder credential):
+    // report it as a plain retry; that account's window already stopped and waits for you.
+    const k = (['policy', 'invalid', 'transient'] as const).find((x) => x === kind) ?? 'transient';
     t.reject(new ProviderError(k, message || 'Tiện ích báo lỗi'));
   }
 
@@ -160,32 +188,63 @@ export class Bridge {
   release(id: string) {
     const t = this.get(id);
     t.claimedAt = undefined;
+    t.claimedBy = undefined;
     t.state = undefined;
     t.ctx.log('Tiện ích trả lại việc');
   }
 
-  status() {
+  status(): Record<Site, BridgeSiteStatus> {
     const now = Date.now();
     return Object.fromEntries(
       SITES.map((site) => {
-        const c = this.clients.get(site);
         const list = [...this.tasks.values()].filter((t) => t.site === site);
-        const blocked = list.find((t) => t.state === 'blocked');
+        const clients = [...this.clients.values()]
+          .filter((c) => c.site === site && now - c.lastSeen < 10 * 60_000)
+          .map((c) => {
+            const task = list.find((t) => t.claimedBy === c.id);
+            return {
+              id: c.id,
+              label: c.label,
+              connected: now - c.lastSeen < ONLINE_MS,
+              version: c.version,
+              state: task?.state === 'blocked' ? 'blocked' : c.state,
+              message: task?.state === 'blocked' ? task.message : c.message,
+              working: !!task,
+            };
+          });
+        const live = clients.filter((c) => c.connected);
+        const blocked = clients.find((c) => c.connected && c.state === 'blocked');
+        const last = [...this.clients.values()].filter((c) => c.site === site).sort((a, b) => b.lastSeen - a.lastSeen)[0];
         return [
           site,
           {
-            connected: !!c && now - c.lastSeen < ONLINE_MS,
-            lastSeen: c?.lastSeen ?? 0,
-            version: c?.version,
-            state: blocked ? 'blocked' : (c?.state ?? 'idle'),
-            message: blocked?.message ?? c?.message,
+            connected: live.length > 0,
+            lastSeen: last?.lastSeen ?? 0,
+            version: last?.version,
+            state: blocked ? 'blocked' : live.some((c) => c.working) ? 'working' : (last?.state ?? 'idle'),
+            message: blocked?.message ?? last?.message,
             waiting: list.filter((t) => !t.claimedAt).length,
             working: list.filter((t) => t.claimedAt).length,
+            clients,
           },
         ];
       }),
-    ) as Record<Site, { connected: boolean; lastSeen: number; version?: string; state: string; message?: string; waiting: number; working: number }>;
+    ) as Record<Site, BridgeSiteStatus>;
   }
 }
+
+export interface BridgeSiteStatus {
+  connected: boolean;
+  lastSeen: number;
+  version?: string;
+  state: string;
+  message?: string;
+  waiting: number;
+  working: number;
+  clients: { id: string; label?: string; connected: boolean; version?: string; state: string; message?: string; working: boolean }[];
+}
+
+/** Provider id → site, for the queue's concurrency rule. */
+export const WEB_PROVIDER_SITE: Record<string, Site> = { 'flow-web': 'flow', 'meta-web': 'meta' };
 
 export const bridge = new Bridge();
