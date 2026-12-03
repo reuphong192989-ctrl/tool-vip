@@ -23,10 +23,24 @@ globalThis.VS_SITES = {
     expect: { image: 40_000, video: 2 * 60_000 },
     timeout: { image: 4 * 60_000, video: 10 * 60_000 },
   },
+  // Muse is a chat agent: the prompt is wrapped so it makes the file here, in this chat, and does not ask back.
+  muse: {
+    id: 'muse',
+    appends: true, // chat page: new results come after the old ones, and old pictures get new blob: addresses on every redraw
+    name: 'Muse',
+    match: /^https:\/\/(www\.)?muse\.ai\//,
+    button: /^(send|gửi|nhắn|submit)|arrow_upward/i,
+    expect: { image: 90_000, video: 5 * 60_000 },
+    timeout: { image: 8 * 60_000, video: 25 * 60_000 },
+    wrap: (prompt, kind) =>
+      `Hãy tạo ${kind === 'video' ? 'một video' : 'một ảnh'} theo mô tả dưới đây và gửi file trực tiếp trong cuộc trò chuyện này. Làm ngay, không hỏi lại, không tạo job hay chat riêng, không cần giải thích dài. Mô tả: ${prompt.replace(/\s+/g, ' ')}`,
+  },
 };
 
 globalThis.VS_TEXT = {
   captcha: /captcha|unusual traffic|verify (that )?you('| a)re|are you a robot|not a robot|xác minh (rằng )?bạn|lưu lượng bất thường/i,
   limit: /(daily|usage|generation) limit|out of credits|no (more )?credits|reached (your|the) limit|too many requests|rate limit|try again later|hết (lượt|tín dụng|credit)|đạt giới hạn|thử lại sau/i,
+  // The page says it cannot do this at all for this account (for example video not offered in the account's country).
+  unavailable: /không (khả dụng|được hỗ trợ)[^.]{0,40}(quốc gia|khu vực)|(not|isn.t|aren.t) available in your (country|region)|unavailable in your (country|region)/i,
   policy: /violat|against (our|the) (policy|policies|guidelines)|content polic|can.?t (generate|create|make)|couldn.?t (generate|create|make)|unable to (generate|create)|không thể tạo|vi phạm|chính sách nội dung/i,
 };

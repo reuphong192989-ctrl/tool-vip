@@ -12,6 +12,8 @@ const { JobQueue } = await import('./queue.ts');
 const { loadProviders } = await import('./providers/registry.ts');
 const { loadSettings, resolveFile } = await import('./store.ts');
 const { composeBatch } = await import('./compose.ts');
+const { matchRefsByKeyword, resolveKeywordRefs, keywordOf } = await import('./refmatch.ts');
+const { pairFrames } = await import('./framepair.ts');
 const { CharacterLibrary } = await import('./characters.ts');
 const { createApp } = await import('./app.ts');
 
@@ -39,6 +41,77 @@ test('reference files match rows by number', () => {
   assert.deepEqual(m.get(1), ['scene-2.png']);
   assert.deepEqual(m.get(2), ['row3.webp']);
   assert.equal(m.size, 3);
+});
+
+test('reference files match rows by keyword, @file picks one exact file', () => {
+  const f = (name: string) => ({ name, path: `uploads/${name}` });
+  const files = [f('man.jpg'), f('man_2.jpg'), f('Cô Gái.png'), f('old man.png'), f('3.png'), f('cat.png')];
+  assert.equal(keywordOf('man_02.jpg'), 'man');
+  assert.equal(keywordOf('3.png'), null); // row numbers are not keywords
+  assert.equal(keywordOf('scene-3.webp'), null);
+  const rows = ['A man walks a catalog', '@man_2 drinks tea with co gai', 'An old man smiles', 'nothing here'];
+  const m = matchRefsByKeyword(rows, files);
+  // "catalog" must not match "cat" (whole words only)
+  assert.deepEqual(m.filter((x) => x.row === 0).map((x) => x.keyword), ['man']);
+  assert.equal(m.find((x) => x.row === 0)!.candidates.length, 2);
+  // explicit @man_2 is one file; accents are ignored
+  const r1 = m.filter((x) => x.row === 1);
+  assert.deepEqual(r1.map((x) => [x.keyword, x.candidates.length, x.explicit]).sort(), [['co gai', 1, false], ['man', 1, true]]);
+  // "old man" beats "man"
+  assert.deepEqual(m.filter((x) => x.row === 2).map((x) => x.keyword), ['old man']);
+  assert.equal(m.some((x) => x.row === 3), false);
+  // the first candidate by name is the default; a choice overrides it
+  assert.deepEqual(resolveKeywordRefs(m)[0], ['uploads/man.jpg']);
+  assert.deepEqual(resolveKeywordRefs(m, { '0:man': 'uploads/man_2.jpg' })[0], ['uploads/man_2.jpg']);
+});
+
+test('start/end pictures pair by folder order', () => {
+  const s = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `${i + 1}.png`, path: `u/s${i + 1}` })).reverse(); // order comes from names
+  const e = (n: number) => Array.from({ length: n }, (_, i) => `u/e${i + 1}.png`);
+  let p = pairFrames({ mode: 'pairs', starts: s(3), ends: e(3) }, 3);
+  assert.deepEqual(p.firstFrames, { 0: 'u/s1', 1: 'u/s2', 2: 'u/s3' });
+  assert.deepEqual(p.lastFrames, { 0: 'u/e1.png', 1: 'u/e2.png', 2: 'u/e3.png' });
+  assert.deepEqual(p.warnings, []);
+  p = pairFrames({ mode: 'sharedStart', starts: s(1), ends: e(2) }, 3);
+  assert.deepEqual(p.firstFrames, { 0: 'u/s1', 1: 'u/s1', 2: 'u/s1' });
+  assert.equal(Object.keys(p.lastFrames).length, 2);
+  assert.match(p.warnings[0], /Thiếu ảnh cuối/);
+  p = pairFrames({ mode: 'sharedEnd', starts: s(2), ends: e(1) }, 2);
+  assert.deepEqual(p.lastFrames, { 0: 'u/e1.png', 1: 'u/e1.png' });
+  // cascade: N pictures give N-1 pairs and the missing spare is called out
+  p = pairFrames({ mode: 'cascade', starts: s(3) }, 3);
+  assert.deepEqual(p.firstFrames, { 0: 'u/s1', 1: 'u/s2', 2: 'u/s3' });
+  assert.deepEqual(p.lastFrames, { 0: 'u/s2', 1: 'u/s3' });
+  assert.match(p.warnings.join(' '), /dự phòng/);
+  p = pairFrames({ mode: 'cascade', starts: s(4) }, 3);
+  assert.deepEqual(p.lastFrames, { 0: 'u/s2', 1: 'u/s3', 2: 'u/s4' });
+  assert.deepEqual(p.warnings, []);
+});
+
+test('composeBatch: keyword refs, frame sets and reference modes', async () => {
+  const { chars, queue } = await setup();
+  await queue.close();
+  const refFiles = [{ name: 'man.jpg', path: 'uploads/man.jpg' }];
+  const img = { provider: 'mock', model: 'mock-image' };
+  const a = composeBatch({ prompts: 'a man runs\na dog runs', refFiles, image: img }, chars);
+  assert.deepEqual(a.jobs[0].refs, ['uploads/man.jpg']);
+  assert.deepEqual(a.jobs[1].refs, []);
+
+  const vid = { provider: 'mock', model: 'mock-video' };
+  const v = composeBatch({ prompts: 'one\ntwo', mode: 'single', target: 'video', video: vid, frameSet: { mode: 'cascade', starts: ['u/1.png', 'u/2.png', 'u/3.png'] } }, chars);
+  assert.equal(v.jobs[0].firstFrame, 'u/1.png');
+  assert.equal(v.jobs[0].lastFrame, 'u/2.png');
+  assert.equal(v.jobs[1].lastFrame, 'u/3.png');
+  assert.deepEqual(v.warnings, []);
+  assert.throws(() => composeBatch({ prompts: 'x', mode: 'chain', video: vid, frameSet: { mode: 'pairs', starts: ['u/1.png'] } }, chars), /Từng prompt/);
+
+  const first = composeBatch({ prompts: 'a\nb\nc', image: img, refMode: 'first' }, chars);
+  assert.deepEqual(first.jobs.map((j) => j.deps.map((d) => d.jobId)), [[], [first.jobs[0].tempId], [first.jobs[0].tempId]]);
+  assert.equal(first.jobs[1].deps[0].use, 'ref');
+  const seq = composeBatch({ prompts: 'a\nb\nc', image: img, refMode: 'sequential' }, chars);
+  assert.deepEqual(seq.jobs.map((j) => j.deps.map((d) => d.jobId)), [[], [seq.jobs[0].tempId], [seq.jobs[1].tempId]]);
+  const none = composeBatch({ prompts: 'a\nb', mode: 'single', target: 'video', video: vid, refMode: 'first' }, chars);
+  assert.match(none.warnings[0], /bước tạo ảnh/);
 });
 
 test('key pool spreads load, cools down on rate limit, parks bad keys', () => {
@@ -838,6 +911,9 @@ else ffmpeg -loglevel error -y -i "$IN" -vf "scale=iw*$S:ih*$S" "$OUT" || exit 1
     let r = await fetch(`${base}/tools`, { method: 'POST', headers: h, body: JSON.stringify({ op: 'upscale', inputs, engine: 'realesrgan' }) });
     assert.equal(r.status, 400);
     assert.match(((await r.json()) as { error: string }).error, /REALESRGAN_PATH/);
+
+    // The stand-in is a POSIX shell script, which Windows cannot execute directly.
+    if (process.platform === 'win32') return;
 
     // x4plus works at 4× and is resized to the 2× asked for; frames of the video go through as a folder
     process.env.REALESRGAN_PATH = fake;

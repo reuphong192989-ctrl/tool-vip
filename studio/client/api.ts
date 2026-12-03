@@ -184,8 +184,8 @@ export interface BridgeSite {
   waiting: number;
   working: number;
 }
-export type BridgeStatus = Record<'flow' | 'meta', BridgeSite>;
-export const BRIDGE_SITES = { flow: { name: 'Google Flow', provider: 'flow-web', url: 'https://labs.google/fx/tools/flow' }, meta: { name: 'Meta AI', provider: 'meta-web', url: 'https://www.meta.ai/' } } as const;
+export type BridgeStatus = Record<'flow' | 'meta' | 'muse', BridgeSite>;
+export const BRIDGE_SITES = { flow: { name: 'Google Flow', provider: 'flow-web', url: 'https://labs.google/fx/tools/flow' }, meta: { name: 'Meta AI', provider: 'meta-web', url: 'https://www.meta.ai/' }, muse: { name: 'Muse', provider: 'muse-web', url: 'https://muse.ai/' } } as const;
 
 /** Status of the Chrome extension tabs for Google Flow / Meta AI (refreshed every few seconds). */
 export function useBridge(): BridgeStatus | null {

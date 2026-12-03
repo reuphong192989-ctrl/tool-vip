@@ -28,7 +28,7 @@ const HELP: Record<string, string> = {
   xai: t('API key xAI (console.x.ai). Mỗi dòng một key.'),
 };
 
-function BridgeInfo({ site }: { site: 'flow' | 'meta' }) {
+function BridgeInfo({ site }: { site: 'flow' | 'meta' | 'muse' }) {
   const b = useBridge()?.[site];
   const info = BRIDGE_SITES[site];
   return (
@@ -101,7 +101,7 @@ function ProviderCard({ id, label, needsCredential, s, onSaved }: { id: string; 
           <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {t('Bật')}
         </label>
       </div>
-      {(id === 'flow-web' || id === 'meta-web') && <BridgeInfo site={id === 'flow-web' ? 'flow' : 'meta'} />}
+      {(id === 'flow-web' || id === 'meta-web' || id === 'muse-web') && <BridgeInfo site={id === 'flow-web' ? 'flow' : id === 'meta-web' ? 'meta' : 'muse'} />}
       {needsCredential && (
         <>
           <div className="hint">{HELP[id] ?? t('Thông tin xác thực cho adapter này, mỗi dòng một giá trị. Hàng đợi tự xoay vòng giữa các giá trị.')}</div>

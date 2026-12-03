@@ -1,4 +1,4 @@
-# Tiện ích Chrome: VIP Studio cho Google Flow và Meta AI
+# Tiện ích Chrome: VIP Studio cho Google Flow, Meta AI và Muse
 
 Tiện ích này cho VIP Studio dùng **tài khoản Google Flow / Meta AI của chính bạn**, trong tab Chrome bạn tự mở và tự đăng nhập. Bạn xếp prompt trong VIP Studio (chọn nhà cung cấp *Google Flow (tài khoản của bạn, qua Chrome)* hoặc *Meta AI (…)*), tiện ích lần lượt nhập từng prompt vào trang, bấm nút tạo, chờ ảnh/video mới rồi gửi về hàng đợi. Kết quả được lưu và đặt tên như mọi job khác.
 
@@ -29,3 +29,15 @@ Tiện ích tự đoán ô nhập prompt, nút tạo và ảnh/video mới. Nế
 - Tự động hoá giao diện có thể trái điều khoản của Google/Meta; tài khoản có thể bị giới hạn. Bạn tự cân nhắc khi dùng.
 - Tiện ích chỉ lưu địa chỉ VIP Studio và API key. Nó không đọc cookie, không gửi thông tin đăng nhập của trang về VIP Studio, chỉ gửi tệp kết quả.
 - Phải để tab đó mở (có thể để ở cửa sổ riêng). Đóng tab giữa chừng: sau 3 phút job tự được giao lại.
+
+## Muse (thử nghiệm)
+
+[muse.ai](https://muse.ai) là agent trò chuyện của Meta, **không có API**. Nhà cung cấp `muse-web` (model `muse-image`, `muse-video`) nhắn vào khung chat của tab Muse bạn đã đăng nhập: "hãy tạo một ảnh/video theo mô tả… gửi file trực tiếp trong cuộc trò chuyện này, không hỏi lại", rồi lấy ảnh/video mới nó gửi về hàng đợi.
+
+- Chậm và kém đoán trước hơn Flow/Meta; agent có thể hỏi lại, làm trong chat khác hoặc trả lời bằng chữ. Khi đó job báo lỗi sau thời gian chờ (ảnh 8 phút, video 25 phút).
+- **Tốn token Muse** của tài khoản cho cả phần agent suy nghĩ, không chỉ cho file.
+- Mỗi tin nhắn tiện ích gửi sẽ hiện trong cuộc trò chuyện của bạn. Nên mở một cuộc trò chuyện riêng cho VIP Studio.
+- Có tài khoản Muse không tạo được video (Muse trả lời "không khả dụng ở quốc gia/khu vực"). Tiện ích báo lỗi ngay cho job đó, nhưng app không tự biết tài khoản nào làm được: khi chạy video, chỉ mở hồ sơ làm được (`scripts\mo-muse.bat 1,2,3,5`) hoặc bấm **Dừng** ở hồ sơ không làm được. Trên máy của Thành, Muse4 là hồ sơ không tạo được video (kiểm tra tháng 12/2026).
+- Nhiều tài khoản: mỗi tài khoản một **hồ sơ Chrome** riêng, cài tiện ích và bấm Chạy ở từng hồ sơ; rồi nâng *Số luồng* của Muse trong Cài đặt lên bằng số hồ sơ đang chạy. Việc được chia cho hồ sơ nào rảnh trước.
+- Tự động hoá giao diện có thể trái điều khoản của Meta, nhất là khi xoay nhiều tài khoản; rủi ro khoá tài khoản là của bạn.
+- Chưa kiểm với trang Muse thật: nếu tiện ích đoán sai ô nhập hoặc nút gửi, dùng **Dạy vị trí**. Muse có thể trả file ở máy chủ ảnh khác, khi đó cần bổ sung địa chỉ đó vào `host_permissions` trong `manifest.json`.

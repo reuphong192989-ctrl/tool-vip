@@ -131,7 +131,8 @@
 
   const urlOf = (el) => (el.tagName === 'VIDEO' ? el.currentSrc || el.src || el.querySelector('source')?.src || '' : el.currentSrc || el.src || '');
   function results(kind) {
-    const scope = pick(taught.results) || document;
+    // Chat sites find their pictures by the message just sent (see anchorEl), so a taught results area could only get in the way.
+    const scope = (!site.appends && pick(taught.results)) || document;
     const tag = kind === 'video' ? 'video' : 'img';
     return [...scope.querySelectorAll(tag)].filter((el) => {
       if (ours(el) || !visible(el) || !urlOf(el)) return false;
@@ -265,16 +266,56 @@
     const cap = captchaOnPage();
     if (cap) await waitForUser(task, cap);
 
-    const input = promptBox();
+    let input = promptBox();
+    for (let i = 0; !input && i < 15; i++) {
+      await sleep(1000);
+      input = promptBox();
+    }
     if (!input) throw new Fail('invalid', `Không tìm thấy ô nhập prompt trên ${site.name}. Bấm "Dạy vị trí" trên bảng VIP Studio để chỉ cho tiện ích.`);
     const files = [...(task.firstFrame ? [task.firstFrame] : []), ...(task.refs || [])];
     if (files.length) {
       status(`Đang tải ${files.length} ảnh lên trang…`);
       await attach(files);
     }
-    await type(input, task.prompt);
+    await type(input, site.wrap ? site.wrap(task.prompt, kind) : task.prompt);
     await beat(task, 'Đã nhập prompt', 0.05);
     const before = new Set(results(kind).map(urlOf));
+    // Chat pages re-create old pictures under new blob: addresses, so the address alone cannot tell old from new (see anchorEl).
+    const beforeEls = new WeakSet(results(kind));
+    // Chat sites: our own message is on the page after sending; only pictures that come after it are ours.
+    const flat = (t) => (t || '').replace(/\s+/g, ' ').trim();
+    const needle = flat(task.prompt).slice(0, 60);
+    // Our message starts with the wrapper text; side panels that only repeat the prompt (task lists) do not.
+    const head = site.wrap ? flat(site.wrap(task.prompt, kind)).slice(0, 40) : '';
+    const anchorEl = () => {
+      const hits = [...document.querySelectorAll('div, p, span')].filter((el) => {
+        if (ours(el) || el.isContentEditable || el.closest('textarea, [contenteditable="true"]')) return false;
+        const t = flat(el.textContent);
+        return t.includes(needle) && (!head || t.includes(head));
+      });
+      const inner = hits.filter((el) => !hits.some((o) => o !== el && el.contains(o)));
+      // Muse also keeps a 1x1 px screen-reader copy of a message (span.sr-only); prefer the visible bubble.
+      const wide = inner.filter((el) => el.getBoundingClientRect().width >= 50);
+      return (wide.length ? wide : inner).slice(-1)[0] || null;
+    };
+    const freshOf = () => {
+      if (site.appends) {
+        const anchor = anchorEl();
+        if (!anchor) return [];
+        // The assistant's pictures sit in the chat column, under our message; the Muse avatar in the side panel is
+        // redrawn while a job runs and must not be mistaken for a result, so skip pictures to the right of the message.
+        const ar = anchor.getBoundingClientRect();
+        const feed = anchor.closest('[class*="chat-feed"], [role="log"]');
+        const fr = feed && feed.getBoundingClientRect();
+        const column = ar.width >= 50 ? ar.right + 40 : fr && fr.width > 300 ? fr.right + 10 : Infinity;
+        const inColumn = (el) => {
+          const r = el.getBoundingClientRect();
+          return r.left + r.width / 2 <= column;
+        };
+        return results(kind).filter((el) => anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && !beforeEls.has(el) && inColumn(el));
+      }
+      return results(kind).filter((el) => !beforeEls.has(el) && !before.has(urlOf(el)));
+    };
     said = [];
     await press(input);
     await beat(task, 'Đã bấm tạo, đang chờ kết quả', 0.1);
@@ -292,8 +333,10 @@
         await waitForUser(task, `Trang báo giới hạn: "${limit.slice(0, 120)}"`);
         throw new Fail('rate_limit', `${site.name} báo giới hạn lượt tạo`);
       }
+      const unavailable = said.find((t) => TEXT.unavailable.test(t));
+      if (unavailable) throw new Fail('invalid', `${site.name} không làm được yêu cầu này với tài khoản/khu vực này: "${unavailable.slice(0, 160)}"`);
       const refused = said.find((t) => TEXT.policy.test(t));
-      const fresh = results(kind).filter((el) => !before.has(urlOf(el)));
+      const fresh = freshOf();
       if (refused && !fresh.length) throw new Fail('policy', `${site.name} từ chối prompt: "${refused.slice(0, 160)}"`);
       const urls = [...new Set(fresh.map(urlOf))];
       if (urls.join('|') !== seen.join('|')) {
@@ -310,7 +353,7 @@
       if (!running && !seen.length && waited > 5000) status('Sẽ dừng sau việc đang làm');
     }
     status(`Đang gửi ${seen.length} kết quả về VIP Studio…`);
-    const els = results(kind).filter((el) => seen.includes(urlOf(el)));
+    const els = freshOf().filter((el) => seen.includes(urlOf(el)));
     const unique = [...new Map(els.map((el) => [urlOf(el), el])).values()];
     const items = [];
     for (const el of unique) items.push(await collect(el, kind));

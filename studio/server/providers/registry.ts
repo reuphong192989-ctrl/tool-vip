@@ -6,7 +6,7 @@ import { geminiProvider } from './gemini.ts';
 import { openaiProvider, xaiProvider } from './openai.ts';
 import { localProvider } from './local.ts';
 import { mockProvider } from './mock.ts';
-import { flowWebProvider, metaWebProvider } from './web.ts';
+import { flowWebProvider, metaWebProvider, museWebProvider } from './web.ts';
 
 const PLUGIN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'plugins');
 
@@ -15,7 +15,7 @@ const PLUGIN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'plug
  * whose default export is a ProviderAdapter is loaded at startup. See plugins/README.md.
  */
 export async function loadProviders(): Promise<Map<string, ProviderAdapter>> {
-  const list: ProviderAdapter[] = [geminiProvider, openaiProvider, xaiProvider, flowWebProvider, metaWebProvider, localProvider, mockProvider];
+  const list: ProviderAdapter[] = [geminiProvider, openaiProvider, xaiProvider, flowWebProvider, metaWebProvider, museWebProvider, localProvider, mockProvider];
   for (const dir of [PLUGIN_DIR, process.env.STUDIO_PLUGIN_DIR].filter(Boolean) as string[]) {
     if (!fs.existsSync(dir)) continue;
     for (const f of fs.readdirSync(dir).sort()) {

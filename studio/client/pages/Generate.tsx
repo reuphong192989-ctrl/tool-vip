@@ -181,6 +181,13 @@ export const toSpec = (s: Stage, kind: 'image' | 'video') => ({
   },
 });
 
+interface KeywordMatch {
+  row: number;
+  keyword: string;
+  candidates: { name: string; path: string }[];
+  explicit: boolean;
+}
+
 export function GeneratePage() {
   const { meta, queue, toast } = useApp();
   const saved = useMemo(loadSaved, []);
@@ -195,6 +202,13 @@ export function GeneratePage() {
   const [globalRefs, setGlobalRefs] = useState<UploadedFile[]>([]);
   const [rowRefs, setRowRefs] = useState<UploadedFile[]>([]);
   const [firstFrame, setFirstFrame] = useState<UploadedFile[]>([]);
+  const [refMode, setRefMode] = useState<'default' | 'first' | 'sequential'>('default');
+  const [keywordFiles, setKeywordFiles] = useState<UploadedFile[]>([]);
+  const [keywordMatches, setKeywordMatches] = useState<KeywordMatch[]>([]);
+  const [refChoices, setRefChoices] = useState<Record<string, string>>({});
+  const [frameMode, setFrameMode] = useState<'off' | 'pairs' | 'sharedStart' | 'sharedEnd' | 'cascade'>('off');
+  const [startFrames, setStartFrames] = useState<UploadedFile[]>([]);
+  const [endFrames, setEndFrames] = useState<UploadedFile[]>([]);
   const [chars, setChars] = useState<Character[]>([]);
   const [busy, setBusy] = useState(false);
   const [batchId, setBatchId] = useState('');
@@ -211,9 +225,25 @@ export function GeneratePage() {
     }
   }, [mode, target, image, video, concat]);
 
+  // Which library pictures join which row (shown below the drop zone so look-alikes can be told apart).
+  useEffect(() => {
+    if (!keywordFiles.length || !text.trim()) {
+      setKeywordMatches([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .post<KeywordMatch[]>('/api/refs/match', { prompts: text, format: csv ? 'csv' : 'lines', refFiles: keywordFiles.map((f) => ({ name: f.name, path: f.path })) })
+        .then(setKeywordMatches)
+        .catch(() => setKeywordMatches([]));
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [text, csv, keywordFiles]);
+
   const n = countPrompts(text, csv);
   const usesImage = mode === 'imageToVideo' || (mode === 'single' && target === 'image');
   const usesVideo = mode !== 'single' || target === 'video';
+  const framesOn = mode === 'single' && target === 'video' && frameMode !== 'off';
   const jobCount = mode === 'imageToVideo' ? n * 2 : n;
   const unknownMentions = useMemo(() => {
     const names = new Set(chars.map((c) => c.name.toLowerCase()));
@@ -246,7 +276,7 @@ export function GeneratePage() {
         const r = rowOfFile(f.name);
         if (r) (byRow[r - 1] ??= []).push(f.path);
       }
-      const res = await api.post<{ batchId: string; jobs: Job[] }>('/api/batches', {
+      const res = await api.post<{ batchId: string; jobs: Job[]; warnings?: string[] }>('/api/batches', {
         prompts: text,
         format: csv ? 'csv' : 'lines',
         mode,
@@ -256,10 +286,15 @@ export function GeneratePage() {
         refs: globalRefs.map((f) => f.path),
         rowRefs: byRow,
         firstFrames: firstFrame[0] ? { 0: firstFrame[0].path } : undefined,
+        refFiles: keywordFiles.length ? keywordFiles.map((f) => ({ name: f.name, path: f.path })) : undefined,
+        refChoices: keywordFiles.length ? refChoices : undefined,
+        refMode: usesImage && refMode !== 'default' ? refMode : undefined,
+        frameSet: framesOn ? { mode: frameMode, starts: startFrames.map((f) => ({ name: f.name, path: f.path })), ends: endFrames.map((f) => ({ name: f.name, path: f.path })) } : undefined,
         concat: usesVideo && concat,
         label: label || undefined,
       });
       setBatchId(res.batchId);
+      for (const w of res.warnings ?? []) toast(w, true);
       toast(`Đã thêm ${res.jobs.length} job vào hàng đợi${queue.state.paused ? ' (hàng đợi đang tạm dừng, bấm Chạy)' : ''}`);
     } catch (e) {
       toast((e as Error).message, true);
@@ -329,6 +364,77 @@ export function GeneratePage() {
               }}
             />
             {usesVideo && mode !== 'imageToVideo' && <FileDrop label="Khung hình mở đầu cho video đầu tiên (tuỳ chọn)" multiple={false} files={firstFrame} onChange={setFirstFrame} />}
+            <FileDrop label="Thư viện ảnh khớp theo từ khoá: man.jpg gắn vào mọi dòng có chữ man hoặc @man (@man_2 chọn đúng file)" folder files={keywordFiles} onChange={setKeywordFiles} />
+            {keywordMatches.length > 0 && (
+              <div className="hint stack" style={{ gap: 4 }}>
+                {keywordMatches.map((m) => {
+                  const key = `${m.row}:${m.keyword}`;
+                  return (
+                    <div key={key} className="row" style={{ gap: 6 }}>
+                      <span>Dòng {m.row + 1}: «{m.keyword}»</span>
+                      {m.candidates.length > 1 ? (
+                        <select value={refChoices[key] ?? m.candidates[0].path} onChange={(e) => setRefChoices((c) => ({ ...c, [key]: e.target.value }))}>
+                          {m.candidates.map((c) => (
+                            <option key={c.path} value={c.path}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <b>{m.candidates[0].name}</b>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {usesImage && (
+              <>
+                <Seg
+                  value={refMode}
+                  onChange={setRefMode}
+                  options={[
+                    ['default', 'Tham chiếu: mặc định'],
+                    ['first', 'Một cho tất cả'],
+                    ['sequential', 'Tuần tự'],
+                  ]}
+                />
+                <div className="hint">
+                  {refMode === 'default' && 'Mỗi dòng chỉ dùng ảnh tham chiếu của riêng nó.'}
+                  {refMode === 'first' && 'Ảnh tạo ra ở dòng đầu thành ảnh tham chiếu cho mọi dòng sau (cùng một diện mạo cho cả loạt). Các dòng sau chờ dòng đầu xong.'}
+                  {refMode === 'sequential' && 'Mỗi dòng nhận thêm ảnh vừa tạo ở dòng trước. Các dòng chạy lần lượt, không song song.'}
+                </div>
+              </>
+            )}
+            {mode === 'single' && target === 'video' && (
+              <>
+                <Seg
+                  value={frameMode}
+                  onChange={setFrameMode}
+                  options={[
+                    ['off', 'Ảnh đầu/cuối: tắt'],
+                    ['pairs', 'Từng cặp'],
+                    ['sharedStart', 'Một đầu'],
+                    ['sharedEnd', 'Một cuối'],
+                    ['cascade', 'Nối tiếp'],
+                  ]}
+                />
+                {frameMode !== 'off' && (
+                  <>
+                    <div className="hint">
+                      {frameMode === 'pairs' && 'Dòng N: ảnh đầu N + ảnh cuối N (xếp theo tên file).'}
+                      {frameMode === 'sharedStart' && 'Một ảnh đầu chung cho mọi dòng, mỗi dòng một ảnh cuối.'}
+                      {frameMode === 'sharedEnd' && 'Một ảnh cuối chung cho mọi dòng, mỗi dòng một ảnh đầu.'}
+                      {frameMode === 'cascade' && `Ảnh N là khung đầu của dòng N và khung cuối của dòng N-1: ${n} dòng cần ${n + 1} ảnh (ảnh dự phòng cho cảnh cuối).`}
+                    </div>
+                    {frameMode !== 'sharedEnd' && <FileDrop label={frameMode === 'cascade' ? 'Dãy ảnh nối tiếp (chọn cả thư mục)' : 'Ảnh đầu (chọn cả thư mục)'} folder files={startFrames} onChange={setStartFrames} />}
+                    {frameMode !== 'cascade' && frameMode !== 'sharedStart' && <FileDrop label="Ảnh cuối (chọn cả thư mục)" folder files={endFrames} onChange={setEndFrames} />}
+                    {frameMode === 'sharedStart' && <FileDrop label="Ảnh cuối (chọn cả thư mục)" folder files={endFrames} onChange={setEndFrames} />}
+                    {frameMode === 'sharedEnd' && <FileDrop label="Ảnh cuối dùng chung" files={endFrames} onChange={setEndFrames} />}
+                  </>
+                )}
+              </>
+            )}
             {chars.length > 0 && (
               <div className="hint">
                 Nhân vật:{' '}

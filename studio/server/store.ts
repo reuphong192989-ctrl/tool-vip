@@ -79,6 +79,8 @@ export function loadSettings(providerIds: string[]): Settings {
       ...(id === 'local' ? { concurrency: 2, perCredential: 2, startGapMs: 0, maxAttempts: 1 } : {}),
       // One tab per site, a pause between prompts you can change, one retry.
       ...(id === 'flow-web' || id === 'meta-web' ? { concurrency: 1, perCredential: 1, startGapMs: 5000, maxAttempts: 2 } : {}),
+      // Raise concurrency to the number of Chrome profiles (one Muse account each) that have the extension running.
+      ...(id === 'muse-web' ? { concurrency: 1, perCredential: 1, startGapMs: 5000, maxAttempts: 1 } : {}),
       ...(id === 'mock' ? { concurrency: 4, perCredential: 4, startGapMs: 0, maxAttempts: 3 } : {}),
       ...s.providers?.[id],
     });

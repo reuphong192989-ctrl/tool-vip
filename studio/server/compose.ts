@@ -1,6 +1,8 @@
 import type { CharacterLibrary } from './characters.ts';
 import { newId } from './store.ts';
 import { csvToPromptLines, parsePromptLine, splitPrompts } from './prompts.ts';
+import { pairFrames, type FrameSet } from './framepair.ts';
+import { matchRefsByKeyword, resolveKeywordRefs, type RefFile } from './refmatch.ts';
 import type { GenParams, JobInput } from './types.ts';
 
 export interface StageSpec {
@@ -29,6 +31,21 @@ export interface ComposeRequest {
   rowRefs?: Record<string, string[]>;
   /** Row index → start frame for that row's video. */
   firstFrames?: Record<string, string>;
+  /** Row index → end frame for that row's video (Từng prompt → Video, model must accept end frames). */
+  lastFrames?: Record<string, string>;
+  /** Start/end pictures laid out as a folder: pairs, one shared start, one shared end, or a cascade. Explicit firstFrames/lastFrames win. */
+  frameSet?: FrameSet;
+  /** Reference library matched by keyword: a file `man.jpg` joins every row that mentions "man" or "@man". */
+  refFiles?: RefFile[];
+  /** `${row}:${keyword}` → the file picked when several files share a keyword (default: the first by name). */
+  refChoices?: Record<string, string>;
+  /**
+   * How images feed each other (image jobs only):
+   *  default: each row uses only its own references;
+   *  first: the picture made for row 1 becomes a reference for every other row (one look for the whole series);
+   *  sequential: each row also takes the picture made for the row before it.
+   */
+  refMode?: 'default' | 'first' | 'sequential';
   concat?: boolean;
   label?: string;
   callbackUrl?: string;
@@ -37,8 +54,13 @@ export interface ComposeRequest {
 
 type Draft = JobInput & { tempId: string };
 
-export function composeBatch(req: ComposeRequest, chars: CharacterLibrary): { batchId: string; jobs: Draft[] } {
-  const lines = Array.isArray(req.prompts) ? req.prompts.map((s) => s.trim()).filter(Boolean) : req.format === 'csv' ? csvToPromptLines(req.prompts) : splitPrompts(req.prompts);
+/** The prompt rows of a request, exactly as composeBatch reads them. */
+export function promptRows(req: Pick<ComposeRequest, 'prompts' | 'format'>): string[] {
+  return Array.isArray(req.prompts) ? req.prompts.map((s) => s.trim()).filter(Boolean) : req.format === 'csv' ? csvToPromptLines(req.prompts) : splitPrompts(req.prompts);
+}
+
+export function composeBatch(req: ComposeRequest, chars: CharacterLibrary): { batchId: string; jobs: Draft[]; warnings: string[] } {
+  const lines = promptRows(req);
   if (!lines.length) throw new Error('Chưa có prompt nào');
   if (lines.length > 2000) throw new Error('Tối đa 2000 prompt mỗi lô');
   const mode = req.mode ?? 'single';
@@ -47,6 +69,24 @@ export function composeBatch(req: ComposeRequest, chars: CharacterLibrary): { ba
   const needVideo = mode !== 'single' || target === 'video';
   if (needImage && !req.image) throw new Error('Thiếu cấu hình bước tạo ảnh (image)');
   if (needVideo && !req.video) throw new Error('Thiếu cấu hình bước tạo video (video)');
+
+  const warnings: string[] = [];
+  const rowRefs: Record<string, string[]> = { ...req.rowRefs };
+  if (req.refFiles?.length) {
+    const found = resolveKeywordRefs(matchRefsByKeyword(lines, req.refFiles), req.refChoices);
+    for (const [row, list] of Object.entries(found)) rowRefs[row] = [...new Set([...(rowRefs[row] ?? []), ...list])];
+  }
+  let firstFrames = req.firstFrames ?? {};
+  let lastFrames = req.lastFrames ?? {};
+  if (req.frameSet) {
+    if (!(mode === 'single' && target === 'video')) throw new Error('Ảnh đầu/cuối theo thư mục chỉ dùng ở chế độ Từng prompt → Video');
+    const plan = pairFrames(req.frameSet, lines.length);
+    firstFrames = { ...plan.firstFrames, ...firstFrames };
+    lastFrames = { ...plan.lastFrames, ...lastFrames };
+    warnings.push(...plan.warnings);
+  }
+  if (req.refMode && req.refMode !== 'default' && !needImage) warnings.push('Chế độ tham chiếu "một cho tất cả / tuần tự" chỉ áp dụng cho bước tạo ảnh, đã bỏ qua.');
+  const imageIds: string[] = [];
 
   const batchId = `${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${newId(4)}`;
   const jobs: Draft[] = [];
@@ -66,7 +106,7 @@ export function composeBatch(req: ComposeRequest, chars: CharacterLibrary): { ba
       kind,
       prompt: expanded.prompt,
       params,
-      refs: [...new Set([...(req.refs ?? []), ...(req.rowRefs?.[row] ?? []), ...expanded.refs])],
+      refs: [...new Set([...(req.refs ?? []), ...(rowRefs[row] ?? []), ...expanded.refs])],
       deps: [],
       characters: expanded.ids,
       index: row,
@@ -74,11 +114,22 @@ export function composeBatch(req: ComposeRequest, chars: CharacterLibrary): { ba
     };
   };
 
+  // Image rows that feed on each other: the dependency makes them run one after another.
+  const linkImage = (job: Draft, row: number) => {
+    if (needImage && req.refMode === 'first' && row > 0) job.deps.push({ jobId: imageIds[0], use: 'ref' });
+    else if (needImage && req.refMode === 'sequential' && row > 0) job.deps.push({ jobId: imageIds[row - 1], use: 'ref' });
+    imageIds[row] = job.tempId;
+  };
+
   lines.forEach((line, row) => {
     const [imgPrompt, vidPrompt] = line.includes('||') ? line.split('||').map((s) => s.trim()) : [line, line];
     if (mode === 'single') {
       const stage = target === 'image' ? req.image! : req.video!;
-      const first = make(stage, target, row, line, target === 'video' && req.firstFrames?.[row] ? { firstFrame: req.firstFrames[row] } : {});
+      const frames: Partial<JobInput> = {};
+      if (target === 'video' && firstFrames[row]) frames.firstFrame = firstFrames[row];
+      if (target === 'video' && lastFrames[row]) frames.lastFrame = lastFrames[row];
+      const first = make(stage, target, row, line, frames);
+      if (target === 'image') linkImage(first, row);
       if (target === 'video') {
         // Video models return one clip per call: [x3] becomes three jobs.
         const n = Math.max(1, first.params.count ?? 1);
@@ -94,6 +145,7 @@ export function composeBatch(req: ComposeRequest, chars: CharacterLibrary): { ba
     } else if (mode === 'imageToVideo') {
       const img = make(req.image!, 'image', row, imgPrompt);
       img.params.count = 1;
+      linkImage(img, row);
       jobs.push(img);
       const vid = make(req.video!, 'video', row, vidPrompt, { refs: [] });
       vid.deps = [{ jobId: img.tempId, use: 'firstFrame' }];
@@ -102,7 +154,7 @@ export function composeBatch(req: ComposeRequest, chars: CharacterLibrary): { ba
       videoIds.push(vid.tempId);
     } else {
       const prev = videoIds[videoIds.length - 1];
-      const vid = make(req.video!, 'video', row, line, row === 0 && req.firstFrames?.[0] ? { firstFrame: req.firstFrames[0] } : {});
+      const vid = make(req.video!, 'video', row, line, row === 0 && firstFrames[0] ? { firstFrame: firstFrames[0] } : {});
       delete vid.params.count;
       if (prev) {
         vid.deps = [{ jobId: prev, use: 'firstFrame', transform: 'lastFrame' }];
@@ -129,5 +181,5 @@ export function composeBatch(req: ComposeRequest, chars: CharacterLibrary): { ba
       index: lines.length,
     });
   }
-  return { batchId, jobs };
+  return { batchId, jobs, warnings };
 }

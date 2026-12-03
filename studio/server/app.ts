@@ -7,7 +7,8 @@ import path from 'node:path';
 import { CharacterLibrary } from './characters.ts';
 import { CATEGORIES, pickLlm, writePrompts, type WriteRequest } from './llm.ts';
 import { composeStory, parseSrt, planStory, type PlanRequest, type RenderRequest } from './story.ts';
-import { composeBatch, type ComposeRequest } from './compose.ts';
+import { composeBatch, promptRows, type ComposeRequest } from './compose.ts';
+import { matchRefsByKeyword } from './refmatch.ts';
 import { maskCredential } from './keypool.ts';
 import { hasRealesrgan, probe, REALESRGAN_MODELS } from './providers/local.ts';
 import { validateProject, type TimelineProject } from './timeline.ts';
@@ -245,7 +246,15 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
   }
 
   function submit(body: ComposeRequest) {
-    checkFiles([...(body.refs ?? []), ...Object.values(body.rowRefs ?? {}).flat(), ...Object.values(body.firstFrames ?? {})]);
+    const frameSet = body.frameSet ? [...(body.frameSet.starts ?? []), ...(body.frameSet.ends ?? [])].map((f) => (typeof f === 'string' ? f : f.path)) : [];
+    checkFiles([
+      ...(body.refs ?? []),
+      ...Object.values(body.rowRefs ?? {}).flat(),
+      ...Object.values(body.firstFrames ?? {}),
+      ...Object.values(body.lastFrames ?? {}),
+      ...(body.refFiles ?? []).map((f) => f.path),
+      ...frameSet,
+    ]);
     if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
     let composed;
     try {
@@ -255,7 +264,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     }
     try {
       const jobs = queue.addBatch(composed.jobs);
-      return { batchId: composed.batchId, jobs };
+      return { batchId: composed.batchId, jobs, warnings: composed.warnings };
     } catch (e) {
       throw new HttpError(400, (e as Error).message);
     }
@@ -589,6 +598,12 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     });
   });
 
+  // Which reference files would join which prompt row (the UI shows them and lets the user pick among look-alikes).
+  ui.post('/refs/match', wrap((req, res) => {
+    const body = req.body as Pick<ComposeRequest, 'prompts' | 'format' | 'refFiles'>;
+    if (!body || (typeof body.prompts !== 'string' && !Array.isArray(body.prompts))) throw new HttpError(400, 'Thiếu prompts');
+    res.json(matchRefsByKeyword(promptRows(body), body.refFiles ?? []));
+  }));
   ui.post('/batches', wrap((req, res) => res.status(201).json(submit(req.body))));
   ui.post('/tools', wrap((req, res) => res.status(201).json(submitTool(req.body))));
   ui.post('/slideshow', wrap((req, res) => res.status(201).json(submitSlideshow(req.body ?? {}))));

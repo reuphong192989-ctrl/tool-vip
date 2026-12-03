@@ -1,4 +1,20 @@
-# Bàn giao phiên làm việc (02/12/2026)
+# Bàn giao phiên làm việc (02/12/2026, cập nhật 03/12/2026)
+
+## Cập nhật 03/12/2026 (phần dưới là bản cũ, chỗ nào khác thì theo mục này)
+
+Đã commit trên nhánh `claude/jolly-fermat-8625xx` (máy XUKA0301 chưa có `git config user.name` / `user.email`). Test 36/36, typecheck sạch.
+
+- Playlist: đã đọc 27/36 video, tổng hợp ở cuối `studio/docs/glabs-notes.md`. Còn #5, #17, #26–#29, #31–#36.
+- Ảnh tham chiếu: khớp từ khoá (`server/refmatch.ts`), ghép khung đầu/cuối theo thư mục (`server/framepair.ts`), `refMode`.
+- Cầu nối Muse (`muse-web`): Muse không có API, tiện ích Chrome nhắn vào chat. Mỗi tài khoản một hồ sơ Chrome; `studio/scripts/mo-muse.bat` mở studio và các hồ sơ (tên thư mục hồ sơ trong script chỉ đúng trên máy XUKA0301).
+
+Đã chạy thật với Muse: 5 ảnh rồi 10 ảnh liền đều đúng ở lần đầu; 4 video song song; video từ ảnh đầu (2/2, nhưng Muse vẽ lại chi tiết và chữ nên không giữ khung đầu chính xác). Video luôn dài 10 giây. Muse4 không tạo được video (khu vực).
+
+Bẫy ở `extension/content.js`: ảnh Muse là `blob:` đổi địa chỉ khi vẽ lại; tin nhắn có bản `sr-only` 1x1 px; khung phải lặp lại prompt và có ảnh đại diện. Vì vậy mốc là bong bóng có câu mở đầu đã gửi. Sửa tiện ích xong phải bấm nạp lại ở từng hồ sơ.
+
+Đóng các hồ sơ Muse rồi mở lại bằng `mo-muse.bat 1,2,3,5`: 4/4 job tự nhận trong 1–3 giây, không cần bấm Chạy. Thử lại khi mọi cửa sổ Chrome đã đóng (Chrome còn chạy nền): 4/4.
+
+Chưa kiểm chứng: script tự bật server khi studio đang tắt; sau khi khởi động lại máy; lô vài chục prompt; prompt trùng nhau; hết lượt giữa chừng; `refs` và khung cuối qua Muse; Flow/Meta sau khi sửa `content.js`; Gemini/OpenAI/xAI với key thật. Giọng đọc và viết prompt qua Muse: chưa làm.
 
 ## Bối cảnh
 

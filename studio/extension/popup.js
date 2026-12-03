@@ -19,7 +19,7 @@ $('test').onclick = async () => {
   out('Đang kiểm tra…');
   chrome.runtime.sendMessage({ type: 'status' }, (r) => {
     if (!r?.ok) return out(r?.error || 'Không kết nối được', 'bad');
-    const name = { flow: 'Google Flow', meta: 'Meta AI' };
+    const name = { flow: 'Google Flow', meta: 'Meta AI', muse: 'Muse' };
     const lines = Object.entries(r.data).map(([site, s]) => {
       const tab = s.connected ? (s.state === 'blocked' ? `đang dừng chờ bạn${s.message ? `: ${s.message}` : ''}` : 'có tab đang chạy') : 'chưa có tab nào bấm Chạy';
       return `${name[site]}: ${tab}; ${s.waiting} việc chờ, ${s.working} đang làm`;

@@ -317,7 +317,7 @@ async function renderTimeline(files: string[], p: TimelineProject, ctx: GenConte
       a = ao;
     }
     await fs.writeFile(path.join(dir, 'xfade.txt'), g.join(';\n'));
-    args.push('-filter_complex_script', 'xfade.txt', '-map', '[vout]', '-map', '[aout]');
+    args.push('-/filter_complex', 'xfade.txt', '-map', '[vout]', '-map', '[aout]');
     args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', joined);
     await run(FFMPEG, args, ctx.signal, { cwd: dir });
   } else {
@@ -347,7 +347,7 @@ async function renderTimeline(files: string[], p: TimelineProject, ctx: GenConte
   }
   if (g.length) {
     await fs.writeFile(path.join(dir, 'final.txt'), g.join(';\n'));
-    args.push('-filter_complex_script', 'final.txt');
+    args.push('-/filter_complex', 'final.txt');
   }
   args.push('-map', burn ? '[vout]' : '0:v', '-map', audio.length ? '[aout]' : '0:a');
   args.push(...(burn ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p'] : ['-c:v', 'copy']));
@@ -425,7 +425,7 @@ async function upscale(file: string, spec: UpscaleSpec, ctx: GenContext): Promis
   const dir = path.join(ctx.tmpDir, `upscale-${stamp}`);
   await fs.mkdir(path.join(dir, 'in'), { recursive: true });
   await fs.mkdir(path.join(dir, 'out'), { recursive: true });
-  await run(FFMPEG, ['-y', '-i', file, '-vsync', '0', path.join(dir, 'in', '%08d.png')], ctx.signal);
+  await run(FFMPEG, ['-y', '-i', file, '-fps_mode', 'passthrough', path.join(dir, 'in', '%08d.png')], ctx.signal);
   ctx.progress(0.1);
   await esrgan(path.join(dir, 'in'), path.join(dir, 'out'), { ...spec, scale }, ctx);
   ctx.progress(0.9);
@@ -550,7 +550,7 @@ async function framesBy(file: string, spec: NonNullable<ToolSpec['frames']>, ctx
   await fs.mkdir(dir, { recursive: true });
   if (spec.mode === 'scene') {
     const th = Math.max(0.05, Math.min(0.9, spec.threshold ?? 0.3));
-    await run(FFMPEG, ['-y', '-i', file, '-vf', `select='eq(n\\,0)+gt(scene\\,${th})'`, '-vsync', 'vfr', '-frames:v', '500', '-q:v', '2', path.join(dir, 'scene-%04d.jpg')], ctx.signal);
+    await run(FFMPEG, ['-y', '-i', file, '-vf', `select='eq(n\\,0)+gt(scene\\,${th})'`, '-fps_mode', 'vfr', '-frames:v', '500', '-q:v', '2', path.join(dir, 'scene-%04d.jpg')], ctx.signal);
   } else {
     const n = Math.max(1, Math.min(500, Math.round(spec.count ?? 10)));
     const { duration } = await probe(file, ctx.signal);

@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "VIP Studio cho Flow và Meta",
+  "name": "VIP Studio cho Flow, Meta và Muse",
   "short_name": "VIP Studio",
   "version": "0.1.0",
   "description": "Chạy danh sách prompt của VIP Studio trên tab Google Flow / Meta AI bạn đang mở và gửi kết quả về studio trên máy.",
@@ -29,6 +29,8 @@
     "https://labs.google/*",
     "https://meta.ai/*",
     "https://www.meta.ai/*",
+    "https://muse.ai/*",
+    "https://www.muse.ai/*",
     "https://*.fbcdn.net/*",
     "https://*.googleusercontent.com/*",
     "https://storage.googleapis.com/*"
@@ -38,7 +40,9 @@
       "matches": [
         "https://labs.google/fx/*",
         "https://meta.ai/*",
-        "https://www.meta.ai/*"
+        "https://www.meta.ai/*",
+        "https://muse.ai/*",
+        "https://www.muse.ai/*"
       ],
       "js": [
         "sites.js",
@@ -55,7 +59,9 @@
       "matches": [
         "https://labs.google/*",
         "https://meta.ai/*",
-        "https://www.meta.ai/*"
+        "https://www.meta.ai/*",
+        "https://muse.ai/*",
+        "https://www.muse.ai/*"
       ]
     }
   ]

@@ -14,8 +14,9 @@ import { ProviderError } from './types.ts';
  * message the extension stops, reports `blocked` with a message, and waits for the user; the task stays claimed.
  */
 
-export type Site = 'flow' | 'meta';
-export const SITES: Site[] = ['flow', 'meta'];
+export type Site = 'flow' | 'meta' | 'muse';
+export const SITES: Site[] = ['flow', 'meta', 'muse'];
+export const SITE_NAMES: Record<Site, string> = { flow: 'Google Flow', meta: 'Meta AI', muse: 'Muse' };
 
 export interface BridgeFile {
   name: string;
@@ -84,7 +85,7 @@ export class Bridge {
         ctx,
       };
       this.tasks.set(id, task);
-      ctx.log(this.online(site) ? 'Đang chờ tiện ích Chrome nhận việc' : `Chưa thấy tiện ích Chrome cho ${site === 'flow' ? 'Google Flow' : 'Meta AI'}: mở trang đó trong Chrome và bấm Chạy trên tiện ích`);
+      ctx.log(this.online(site) ? 'Đang chờ tiện ích Chrome nhận việc' : `Chưa thấy tiện ích Chrome cho ${SITE_NAMES[site]}: mở trang đó trong Chrome và bấm Chạy trên tiện ích`);
       ctx.signal.addEventListener(
         'abort',
         () => {
