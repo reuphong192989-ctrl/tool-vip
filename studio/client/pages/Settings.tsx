@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, BRIDGE_SITES, useBridge } from '../api.ts';
+import { api, BRIDGE_SITES, desktop, useBridge, type DesktopAccount } from '../api.ts';
 import { useApp } from '../App.tsx';
 import { Seg } from '../components.tsx';
 import { getTheme, lang, setLang, setTheme, t, type Theme } from '../i18n.ts';
@@ -28,6 +28,83 @@ const HELP: Record<string, string> = {
   xai: t('API key xAI (console.x.ai). Mỗi dòng một key.'),
 };
 
+/** Meta AI / Google Flow accounts signed in inside the desktop app, one window (and saved sign-in) each. */
+function AccountsPanel() {
+  const { toast } = useApp();
+  const bridge = useBridge();
+  const [list, setList] = useState<DesktopAccount[]>([]);
+  const [site, setSite] = useState<'meta' | 'flow'>('meta');
+  const [name, setName] = useState('');
+  useEffect(() => {
+    if (!desktop) return;
+    const load = () => desktop!.accounts.list().then(setList).catch(() => {});
+    load();
+    const h = setInterval(load, 4000);
+    return () => clearInterval(h);
+  }, []);
+  const act = (p: Promise<DesktopAccount[]>) => p.then(setList).catch((e: Error) => toast(e.message, true));
+
+  return (
+    <div className="panel stack">
+      <h2 style={{ margin: 0 }}>{t('Tài khoản Meta AI / Google Flow trong app')}</h2>
+      {!desktop ? (
+        <div className="hint">
+          {t('Chỉ có trong app desktop VIP Studio. Trên trình duyệt, dùng tiện ích Chrome (thư mục studio/extension); muốn nhiều tài khoản thì mở mỗi tài khoản trong một hồ sơ Chrome riêng, mỗi hồ sơ cài tiện ích.')}
+        </div>
+      ) : (
+        <>
+          <div className="hint">
+            {t('Mỗi tài khoản mở trong một cửa sổ riêng với phiên đăng nhập riêng. Bạn tự đăng nhập trong cửa sổ đó (app không lưu mật khẩu). Hàng đợi chia việc cho mọi tài khoản đang mở: 5 tài khoản thì chạy 5 việc cùng lúc. Gặp CAPTCHA hay báo hết lượt, cửa sổ đó dừng, hiện lên và chờ bạn.')}
+          </div>
+          {list.map((a) => {
+            const c = bridge?.[a.site]?.clients.find((x) => x.id === a.client);
+            const st = !a.open ? t('Đã đóng') : !c?.connected ? t('Đang mở trang / chờ đăng nhập') : c.state === 'blocked' ? t('Dừng chờ bạn: {message}', { message: c.message ?? '' }) : c.working ? t('Đang tạo') : t('Sẵn sàng');
+            return (
+              <div className="row" key={a.id} style={{ gap: 8 }}>
+                <span className={`dot ${a.open && c?.connected && c.state !== 'blocked' ? 'on' : ''}`} />
+                <b style={{ minWidth: 140 }}>{a.name}</b>
+                <span className="hint" style={{ minWidth: 90 }}>{BRIDGE_SITES[a.site].name}</span>
+                <span className="hint" style={{ flex: 1 }}>{st}</span>
+                <button className="btn sm" onClick={() => act(desktop!.accounts.open(a.id))}>{a.open ? t('Hiện cửa sổ') : t('Mở')}</button>
+                {a.open && <button className="btn sm" onClick={() => act(desktop!.accounts.close(a.id))}>{t('Đóng')}</button>}
+                <button
+                  className="btn sm"
+                  onClick={() => {
+                    const n = prompt(t('Tên mới'), a.name);
+                    if (n) act(desktop!.accounts.rename(a.id, n));
+                  }}
+                >
+                  {t('Đổi tên')}
+                </button>
+                <button className="btn sm danger" onClick={() => confirm(t('Xóa tài khoản "{name}" khỏi app? Thông tin đăng nhập lưu trong cửa sổ đó cũng bị xóa.', { name: a.name })) && act(desktop!.accounts.remove(a.id))}>
+                  {t('Xóa')}
+                </button>
+              </div>
+            );
+          })}
+          <div className="row">
+            <select value={site} onChange={(e) => setSite(e.target.value as 'meta' | 'flow')} style={{ width: 'auto', flex: '0 0 auto' }}>
+              <option value="meta">Meta AI</option>
+              <option value="flow">Google Flow</option>
+            </select>
+            <input type="text" placeholder={t('Tên gợi nhớ, vd. Muse 1')} value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 1 }} />
+            <button
+              className="btn primary"
+              onClick={() => {
+                act(desktop!.accounts.add(site, name));
+                setName('');
+              }}
+            >
+              {t('Thêm tài khoản')}
+            </button>
+          </div>
+          <div className="hint">{t('Lưu ý: tự động hoá trang web có thể trái điều khoản của Meta/Google và tài khoản có thể bị giới hạn. Google có thể từ chối đăng nhập trong cửa sổ của app; khi đó dùng tiện ích Chrome cho Flow.')}</div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function BridgeInfo({ site }: { site: 'flow' | 'meta' | 'muse' }) {
   const b = useBridge()?.[site];
   const info = BRIDGE_SITES[site];
@@ -38,7 +115,7 @@ function BridgeInfo({ site }: { site: 'flow' | 'meta' | 'muse' }) {
       </div>
       <div className="cred">
         <span className={`dot ${b?.connected && b.state !== 'blocked' ? 'on' : ''}`} />
-        {!b ? t('Đang kiểm tra…') : !b.connected ? t('Chưa có tab Chrome nào đang chạy') : b.state === 'blocked' ? t('Đang dừng chờ bạn: {message}', { message: b.message ?? '' }) : t('Tab Chrome đang chạy (tiện ích {version})', { version: b.version ?? '?' })}
+        {!b ? t('Đang kiểm tra…') : !b.connected ? t('Chưa có tab Chrome hay tài khoản trong app nào đang chạy') : b.state === 'blocked' ? t('Đang dừng chờ bạn: {message}', { message: b.message ?? '' }) : t('{n} tab/tài khoản đang chạy', { n: b.clients.filter((c) => c.connected).length })}
         {b && (b.waiting > 0 || b.working > 0) && <span className="hint">{t('{waiting} chờ · {working} đang làm', { waiting: b.waiting, working: b.working })}</span>}
       </div>
     </div>
@@ -212,6 +289,7 @@ export function SettingsPage() {
           </div>
         </div>
         <LlmPanel s={s} onSaved={setS} />
+        <AccountsPanel />
         <div className="cards" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))' }}>
           {meta.providers.map((p) =>
             s.providers[p.id] ? <ProviderCard key={p.id} id={p.id} label={p.label} needsCredential={p.needsCredential} s={s.providers[p.id]} onSaved={setS} /> : null,

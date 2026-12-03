@@ -19,6 +19,14 @@
   let blocked = null; // { message, resolve }
   let taught = {};
   let statusText = 'Đang chờ';
+  // One id per tab, so several tabs / accounts can work side by side; kept across reloads of the same tab.
+  let clientId = '';
+  try {
+    clientId = sessionStorage.getItem('vipStudioClient') || '';
+    if (!clientId) sessionStorage.setItem('vipStudioClient', (clientId = Math.random().toString(36).slice(2, 10)));
+  } catch {
+    clientId = Math.random().toString(36).slice(2, 10);
+  }
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const bg = (type, data = {}) =>
@@ -366,7 +374,7 @@
       if (busy) return;
       let task = null;
       try {
-        const r = await bg('poll', { site: site.id, state: blocked ? 'blocked' : 'idle' });
+        const r = await bg('poll', { site: site.id, client: clientId, state: blocked ? 'blocked' : 'idle' });
         task = r.task;
         if (!task && !/^Xong|^Đã dừng/.test(statusText)) status('Đang chờ việc từ VIP Studio…');
       } catch (e) {

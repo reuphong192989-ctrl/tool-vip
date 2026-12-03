@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { bridge, WEB_PROVIDER_SITE } from './bridge.ts';
 import { KeyPool, maskCredential } from './keypool.ts';
 import { classifyError, sleep } from './providers/errors.ts';
 import { extractLastFrame } from './providers/local.ts';
@@ -314,7 +315,10 @@ export class JobQueue extends EventEmitter {
         continue;
       }
       if (!ps.enabled) continue;
-      if ((activeBy.get(j.provider) ?? 0) >= Math.max(1, ps.concurrency)) continue;
+      // Browser providers: as many at once as there are signed-in tabs / account windows connected.
+      const site = WEB_PROVIDER_SITE[j.provider];
+      const limit = site ? Math.max(1, ps.concurrency, bridge.capacity(site)) : Math.max(1, ps.concurrency);
+      if ((activeBy.get(j.provider) ?? 0) >= limit) continue;
       if (now - (this.lastStart.get(j.provider) ?? 0) < ps.startGapMs) continue;
       const pool = this.pools.get(j.provider)!;
       if (pool.size === 0) {
@@ -325,6 +329,8 @@ export class JobQueue extends EventEmitter {
         }
         continue;
       }
+      // Browser providers have no credentials: the one placeholder may run as many jobs as there are accounts.
+      if (site) pool.setPerCredential(limit);
       const cred = pool.acquire(now);
       if (cred === null) continue;
       this.lastStart.set(j.provider, now);

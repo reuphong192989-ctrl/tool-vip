@@ -43,6 +43,11 @@ export class KeyPool {
     for (const c of this.creds) c.disabled = false;
   }
 
+  /** Changes how many jobs may use one credential at once, keeping everything else. */
+  setPerCredential(n: number) {
+    this.perCredential = Math.max(1, n);
+  }
+
   get size() {
     return this.creds.length;
   }
