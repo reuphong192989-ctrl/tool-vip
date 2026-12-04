@@ -66,6 +66,8 @@ const handlers = {
   release: ({ id }) => api(`/bridge/tasks/${id}/release`, json({})),
   result: ({ id, items }) => upload(id, items),
   status: () => api('/bridge/status'),
+  // A plain wait for page scripts in background tabs, whose own timers Chrome slows down.
+  sleep: ({ ms }) => new Promise((r) => setTimeout(() => r(true), Math.max(0, Math.min(Number(ms) || 0, 60_000)))),
 };
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {

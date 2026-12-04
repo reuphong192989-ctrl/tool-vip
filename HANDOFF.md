@@ -2,7 +2,7 @@
 
 ## Cập nhật 03/12/2026 (phần dưới là bản cũ, chỗ nào khác thì theo mục này)
 
-Đã commit trên nhánh `claude/jolly-fermat-8625xx` (máy XUKA0301 chưa có `git config user.name` / `user.email`). Test 36/36, typecheck sạch.
+Đã commit trên nhánh `claude/jolly-fermat-8625xx` (máy XUKA0301 chưa có `git config user.name` / `user.email`). Test 37/37 sau khi gộp, typecheck và build sạch.
 
 - Playlist: đã đọc 27/36 video, tổng hợp ở cuối `studio/docs/glabs-notes.md`. Còn #5, #17, #26–#29, #31–#36.
 - Ảnh tham chiếu: khớp từ khoá (`server/refmatch.ts`), ghép khung đầu/cuối theo thư mục (`server/framepair.ts`), `refMode`.
@@ -14,7 +14,17 @@ Bẫy ở `extension/content.js`: ảnh Muse là `blob:` đổi địa chỉ khi
 
 Đóng các hồ sơ Muse rồi mở lại bằng `mo-muse.bat 1,2,3,5`: 4/4 job tự nhận trong 1–3 giây, không cần bấm Chạy. Thử lại khi mọi cửa sổ Chrome đã đóng (Chrome còn chạy nền): 4/4.
 
-Chưa kiểm chứng: script tự bật server khi studio đang tắt; sau khi khởi động lại máy; lô vài chục prompt; prompt trùng nhau; hết lượt giữa chừng; `refs` và khung cuối qua Muse; Flow/Meta sau khi sửa `content.js`; Gemini/OpenAI/xAI với key thật. Giọng đọc và viết prompt qua Muse: chưa làm.
+Cập nhật 04/12/2026: đã gộp `a87e258` (đăng nhập nhiều tài khoản Meta/Flow trong bản desktop) và push `35abbdb`. Bản gộp chạy thật với Muse: `mo-muse.bat` tự bật server, server thấy 5 tab riêng, 5/5 ảnh đúng prompt ở lần đầu, 5 job chạy đồng thời. Mỗi thẻ giờ có mã riêng; không F5 thẻ Muse khi đang có job vì job sẽ bị gửi lại (tốn thêm lượt). `WEB_PROVIDER_SITE` trong `queue.ts` chưa có `muse-web`, nên số luồng Muse vẫn do `mo-muse` đặt.
+
+Video trên bản gộp: 4/5 xong ở lần đầu (10 giây, 1280x720, có tiếng); job còn lại báo lỗi khu vực sau khoảng 80 giây, giống Muse4 trước đây.
+
+Cập nhật 04/12/2026 (2): `bridge.ts` ghi nhớ (6 giờ, trong bộ nhớ) tài khoản báo lỗi khu vực theo loại việc và chuyển job sang tài khoản khác; có test. Chạy thật: 3/5 video xong, 2 job treo quá 9 phút (đã huỷ), nên việc chuyển job chưa được kiểm chứng trên trang thật. Job ở Muse4: Muse báo "Không xác nhận là đã gửi"; `content.js` giờ báo lỗi sau khoảng 20 giây (chưa thử trên trang thật). Job kia: Muse có video nhưng tiện ích không nhận, chưa rõ nguyên nhân; `content.js` giờ ghi chẩn đoán "Chưa thấy kết quả" vào nhật ký sau 2,5 phút. Cần nạp lại tiện ích ở cả 5 hồ sơ.
+
+Lần thử sau khi nạp lại (5 video, prompt mới): 2 xong (đúng prompt, 10 giây, 1280x720); 2 job báo "Không tìm thấy ô nhập prompt" chưa rõ ở hồ sơ nào; 1 job Muse đánh dấu "Không xác nhận là đã gửi" sau khoảng 5 phút, tiện ích báo lỗi đúng cách. Cả hai lần Muse4 không gửi được đều là yêu cầu video, trong khi gửi tay yêu cầu ảnh thì bình thường (phỏng đoán, chưa xác nhận). Mã thẻ giờ hiện trên bảng tiện ích và trong nhật ký job ("thẻ xxxx").
+
+Lần thử 04/12 chiều (server bật lại, 5 video): 5/5 đúng prompt (10 giây, 1280x720, có tiếng). Đã kiểm chứng trên trang thật: thẻ `owxma8lt` (Muse4) báo lỗi khu vực, job tự chuyển sang thẻ `yroei0io` và xong. Mã thẻ đổi khi mở thẻ mới. Điểm cần xem: ở 4 thẻ, từ "Đã nhập prompt" đến "Đã bấm tạo" mất khoảng 2 phút 15 giây (thẻ được nhận việc tiếp theo chỉ mất 0 giây); nguyên nhân: Chrome hãm bộ đếm giờ của thẻ chạy nền, trong khi tiện ích chờ nút gửi bật lên (20 lần x 0,5 giây) rồi mới bấm Enter. Đã sửa: thẻ chạy nền chờ qua service worker (`sleep` trong `background.js`); nhật ký ghi gửi bằng "nút gửi" hay "Enter". Chạy thật 5 video: 5/5 đúng prompt, nhập đến gửi còn 0–12 giây; ở 3/4 thẻ nền nút gửi không bật nên gửi bằng Enter sau khoảng 10 giây. Muse4 (`owxma8lt`) không nhận video nào vì server còn nhớ lỗi khu vực.
+
+Chưa kiểm chứng: tính năng tài khoản của bản desktop trên trang thật; sau khi khởi động lại máy; lô vài chục prompt; prompt trùng nhau; hết lượt giữa chừng; `refs` và khung cuối qua Muse; Flow/Meta sau khi sửa `content.js`; Gemini/OpenAI/xAI với key thật. Giọng đọc và viết prompt qua Muse: chưa làm.
 
 ## Bối cảnh
 

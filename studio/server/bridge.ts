@@ -66,12 +66,19 @@ const LEASE_MS = 3 * 60_000;
 /** An extension that has not polled for this long counts as disconnected. */
 const ONLINE_MS = 20_000;
 
+/** How long an account is remembered as unable to make a kind of media; then it is tried once again. */
+const UNSUPPORTED_MS = 6 * 60 * 60_000;
+/** The extension's message when the page says this account / region cannot do it (extension/content.js). */
+const UNSUPPORTED = /không làm được yêu cầu này với tài khoản\/khu vực này/;
+
 const b64 = (f: { path: string; mimeType: string; data: Buffer }): BridgeFile => ({ name: f.path.split('/').pop() ?? 'image', mimeType: f.mimeType, data: f.data.toString('base64') });
 
 export class Bridge {
   private tasks = new Map<string, Task>();
   /** One entry per tab / account window, keyed by the id it sends with each poll. */
   private clients = new Map<string, ClientState>();
+  /** `${client id}|${kind}` → when the page said that account cannot make this kind of media. */
+  private unsupported = new Map<string, { at: number; message: string }>();
 
   /** Called by the web provider adapters: resolves with the files the extension sends back. */
   run(site: Site, req: GenRequest, ctx: GenContext): Promise<GenOutput[]> {
@@ -101,6 +108,17 @@ export class Bridge {
         { once: true },
       );
     });
+  }
+
+  private cannot(cid: string, kind: Task['kind']) {
+    const u = this.unsupported.get(`${cid}|${kind}`);
+    return u && Date.now() - u.at < UNSUPPORTED_MS ? u : undefined;
+  }
+
+  /** Is there a tab, idle or busy, that may still take this kind? Busy tabs can be silent for a while. */
+  private anyCapable(site: Site, kind: Task['kind']) {
+    const now = Date.now();
+    return [...this.clients.values()].some((c) => c.site === site && now - c.lastSeen < LEASE_MS && !this.cannot(c.id, kind));
   }
 
   private connected(site: Site) {
@@ -135,12 +153,23 @@ export class Bridge {
       if (t.site !== site) continue;
       const stale = t.claimedAt && now - (t.lastBeat ?? t.claimedAt) > LEASE_MS;
       if (t.claimedAt && !stale) continue;
+      const refused = this.cannot(cid, t.kind);
+      if (refused) {
+        // Leave it for another account; with none around, say why instead of waiting forever.
+        if (!this.anyCapable(site, t.kind)) {
+          this.tasks.delete(t.id);
+          t.reject(new ProviderError('invalid', refused.message));
+        }
+        continue;
+      }
       if (stale) t.ctx.log('Tab trước không còn phản hồi: giao lại việc');
       t.claimedAt = now;
       t.claimedBy = cid;
       t.lastBeat = now;
       t.state = 'working';
-      t.ctx.log(client.label ? `Tài khoản "${client.label}" đã nhận việc` : 'Tiện ích đã nhận việc');
+      // The tab's code is also shown on its panel, so a failed job can be traced to its window.
+      const tab = cid.split(':')[1];
+      t.ctx.log(client.label ? `Tài khoản "${client.label}" (thẻ ${tab}) đã nhận việc` : `Tiện ích (thẻ ${tab}) đã nhận việc`);
       t.ctx.progress(0.05);
       const { id, kind, model, prompt, params, refs, firstFrame } = t;
       return { id, site, kind, model, prompt, params, refs, firstFrame };
@@ -178,6 +207,17 @@ export class Bridge {
 
   fail(id: string, kind: string, message: string) {
     const t = this.get(id);
+    if (t.claimedBy && UNSUPPORTED.test(message)) {
+      this.unsupported.set(`${t.claimedBy}|${t.kind}`, { at: Date.now(), message });
+      if (this.anyCapable(t.site, t.kind)) {
+        t.claimedAt = undefined;
+        t.claimedBy = undefined;
+        t.state = undefined;
+        t.message = undefined;
+        t.ctx.log('Tài khoản này không làm được loại việc này: chuyển cho tài khoản khác');
+        return;
+      }
+    }
     this.tasks.delete(id);
     // A limit on one account must not pause the others (they all share the queue's one placeholder credential):
     // report it as a plain retry; that account's window already stopped and waits for you.

@@ -28,7 +28,11 @@
     clientId = Math.random().toString(36).slice(2, 10);
   }
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const timer = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Chrome slows the timers of a background tab (up to one wake-up a minute after a few minutes hidden), which made
+  // a 10-second wait for the send button take over two minutes. The extension's service worker is not slowed, so a
+  // hidden tab waits there.
+  const sleep = (ms) => (document.hidden ? bg('sleep', { ms }).catch(() => timer(ms)) : timer(ms));
   const bg = (type, data = {}) =>
     new Promise((resolve, reject) =>
       chrome.runtime.sendMessage({ type, ...data }, (r) => {
@@ -64,7 +68,7 @@
       .min .s,.min .r{display:none}
     </style>
     <div class="p">
-      <div class="h"><img src="${chrome.runtime.getURL('icons/32.png')}" alt=""><span class="sp">VIP Studio · ${site.name}</span><button class="x" id="min" title="Thu gọn">–</button></div>
+      <div class="h"><img src="${chrome.runtime.getURL('icons/32.png')}" alt=""><span class="sp">VIP Studio · ${site.name} · ${clientId}</span><button class="x" id="min" title="Thu gọn">–</button></div>
       <div class="s" id="st"></div>
       <div class="r"><button class="pri" id="run">Chạy</button><button id="cont" hidden>Tiếp tục</button><button id="teach">Dạy vị trí</button></div>
     </div>`;
@@ -237,13 +241,14 @@
       const b = generateButton(input);
       if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
         b.click();
-        return;
+        return 'nút gửi';
       }
       await sleep(500);
     }
     // No usable button: send Enter in the prompt box, as a person would.
     input.focus();
     for (const t of ['keydown', 'keypress', 'keyup']) input.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    return 'Enter';
   }
 
   async function collect(el, kind) {
@@ -324,14 +329,34 @@
       }
       return results(kind).filter((el) => !beforeEls.has(el) && !before.has(urlOf(el)));
     };
+    // "Not confirmed as sent" under our own message (notes under older messages come before the anchor).
+    const unsentNote = () => {
+      if (!site.appends) return '';
+      const anchor = anchorEl();
+      if (!anchor) return '';
+      const el = [...document.querySelectorAll('div, p, span, button')].find(
+        (n) => !n.firstElementChild && !ours(n) && visible(n) && TEXT.unsent.test(flat(n.textContent)) && anchor.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      return el ? flat(el.textContent).slice(0, 80) : '';
+    };
+    // Why no result is recognised yet, for the job log.
+    const why = () => {
+      const anchor = anchorEl();
+      const all = [...document.querySelectorAll(kind === 'video' ? 'video' : 'img')].filter((el) => !ours(el));
+      const ok = results(kind);
+      const after = anchor ? ok.filter((el) => anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) : [];
+      return `tin nhắn ${anchor ? 'có' : 'không thấy'}, ${all.length} thẻ ${kind}, ${ok.length} hợp lệ, ${after.length} sau tin nhắn, ${after.filter((el) => beforeEls.has(el)).length} có từ trước, ${document.hidden ? 'thẻ đang ẩn' : 'thẻ đang hiện'}`;
+    };
     said = [];
-    await press(input);
-    await beat(task, 'Đã bấm tạo, đang chờ kết quả', 0.1);
+    const how = await press(input);
+    await beat(task, `Đã bấm tạo (${how}${document.hidden ? ', thẻ chạy nền' : ''}), đang chờ kết quả`, 0.1);
 
     const start = Date.now();
     let seen = [];
     let stableSince = 0;
     let lastBeat = 0;
+    let unsentSince = 0;
+    let explained = 0;
     while (true) {
       await sleep(2000);
       const cap2 = captchaOnPage();
@@ -352,6 +377,14 @@
         stableSince = Date.now();
       }
       const waited = Date.now() - start;
+      const unsent = fresh.length ? '' : unsentNote();
+      if (!unsent) unsentSince = 0;
+      else if (!unsentSince) unsentSince = Date.now();
+      else if (Date.now() - unsentSince > 20_000) throw new Fail('transient', `${site.name} chưa gửi được tin nhắn ("${unsent}"). Hãy kiểm tra mạng hoặc tải lại trang này.`);
+      if (site.appends && !seen.length && waited > 150_000 && Date.now() - explained > 120_000) {
+        explained = Date.now();
+        await beat(task, `Chưa thấy kết quả: ${why()}`);
+      }
       if (Date.now() - lastBeat > 10_000) {
         lastBeat = Date.now();
         await beat(task, seen.length ? `Đã thấy ${seen.length} kết quả, chờ trang tạo xong` : `Đang chờ ${site.name} tạo (${Math.round(waited / 1000)} giây)`, Math.min(0.9, 0.1 + (0.8 * waited) / site.expect[kind]));

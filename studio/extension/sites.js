@@ -42,5 +42,7 @@ globalThis.VS_TEXT = {
   limit: /(daily|usage|generation) limit|out of credits|no (more )?credits|reached (your|the) limit|too many requests|rate limit|try again later|hết (lượt|tín dụng|credit)|đạt giới hạn|thử lại sau/i,
   // The page says it cannot do this at all for this account (for example video not offered in the account's country).
   unavailable: /không (khả dụng|được hỗ trợ)[^.]{0,40}(quốc gia|khu vực)|(not|isn.t|aren.t) available in your (country|region)|unavailable in your (country|region)/i,
+  // Muse's note under a message that did not reach its server.
+  unsent: /^(không xác nhận là đã gửi|không gửi được|gửi không thành công|(message )?(not sent|failed to send|couldn.t be sent|not confirmed as sent))/i,
   policy: /violat|against (our|the) (policy|policies|guidelines)|content polic|can.?t (generate|create|make)|couldn.?t (generate|create|make)|unable to (generate|create)|không thể tạo|vi phạm|chính sách nội dung/i,
 };

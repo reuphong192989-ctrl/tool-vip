@@ -1342,3 +1342,42 @@ test('Bridge: several accounts of one site work side by side', async () => {
   st = b.status().meta;
   assert.equal(st.working + st.waiting, 0);
 });
+
+test('Bridge: an account that cannot make video hands the job to another one', async () => {
+  const { Bridge } = await import('./bridge.ts');
+  const b = new Bridge();
+  const ctx = () => ({ signal: new AbortController().signal, log: () => {}, progress: () => {} }) as never;
+  const req = (kind: string) => ({ kind, model: 'm', prompt: 'x', params: {}, refs: [] }) as never;
+  const refusal = 'Muse không làm được yêu cầu này với tài khoản/khu vực này: "..."';
+  b.poll('muse', { id: 'good' });
+  b.poll('muse', { id: 'region' });
+
+  const video = b.run('muse', req('video'), ctx());
+  const t = b.poll('muse', { id: 'region' });
+  assert.ok(t);
+  b.fail(t.id, 'invalid', refusal);
+  assert.equal(b.poll('muse', { id: 'region' }), null, 'not offered to the same account again');
+  assert.equal(b.poll('muse', { id: 'good' })?.id, t.id, 'the other account takes it');
+  b.complete(t.id, [{ data: Buffer.from('v'), mimeType: 'video/mp4' }]);
+  assert.equal((await video).length, 1);
+
+  // later video jobs skip it at once, images still go to it
+  const next = b.run('muse', req('video'), ctx());
+  const image = b.run('muse', req('image'), ctx());
+  const ti = b.poll('muse', { id: 'region' });
+  assert.equal(ti?.kind, 'image');
+  b.complete(ti!.id, [{ data: Buffer.from('i'), mimeType: 'image/png' }]);
+  await image;
+
+  // when every account refuses, the job fails with the reason
+  const tn = b.poll('muse', { id: 'good' });
+  assert.equal(tn?.kind, 'video');
+  const failed = assert.rejects(next, /khu vực này/);
+  b.fail(tn!.id, 'invalid', refusal);
+  await failed;
+
+  // and a new one does not wait forever
+  const stuck = assert.rejects(b.run('muse', req('video'), ctx()), /khu vực này/);
+  assert.equal(b.poll('muse', { id: 'region' }), null);
+  await stuck;
+});
