@@ -26,7 +26,9 @@ Lần thử 04/12 chiều (server bật lại, 5 video): 5/5 đúng prompt (10 g
 
 `mo-muse.bat`: lỗi "không bật được server" không tái hiện được (tắt server rồi chạy: server lên sau 6 giây). Đã sửa lỗi khác: nếu server đã thấy đủ tab Muse đang kết nối (chờ tối đa 15 giây), script không mở thêm tab, tránh 2 tab cùng một tài khoản cùng nhận việc. Cửa sổ server có tiêu đề "VIP Studio server - DUNG DONG". Đã chạy thật cả lúc server đang chạy và lúc server tắt: không mở tab trùng. Server khởi động lại thì quên tài khoản bị chặn video (lưu trong bộ nhớ), Muse4 sẽ thử lại một video rồi mới bị bỏ qua.
 
-Chưa kiểm chứng: tính năng tài khoản của bản desktop trên trang thật; sau khi khởi động lại máy; lô vài chục prompt; prompt trùng nhau; hết lượt giữa chừng; `refs` và khung cuối qua Muse; Flow/Meta sau khi sửa `content.js`; Gemini/OpenAI/xAI với key thật. Giọng đọc và viết prompt qua Muse: chưa làm.
+Lô 20 ảnh Muse (04/12, 15:55–16:07, 5 tab): 20/20 đúng prompt ở lần đầu, khoảng 11 phút (trung bình 34 giây/ảnh). Có 2 cặp prompt trùng trong lô: mỗi cặp ra 2 ảnh khác nhau, đúng prompt; nhưng hai prompt trùng rơi vào 2 tab khác nhau, nên trường hợp prompt trùng trong cùng một đoạn chat vẫn chưa thử. Hai lần server tắt trong ngày: máy khởi động lại lúc 14:18, và cửa sổ server bị đóng; không phải lỗi code.
+
+Chưa kiểm chứng: prompt trùng trong cùng một đoạn chat; lô lớn hơn (vài chục video); tính năng tài khoản của bản desktop trên trang thật; sau khi khởi động lại máy; lô vài chục prompt; prompt trùng nhau; hết lượt giữa chừng; `refs` và khung cuối qua Muse; Flow/Meta sau khi sửa `content.js`; Gemini/OpenAI/xAI với key thật. Giọng đọc và viết prompt qua Muse: chưa làm.
 
 ## Bối cảnh
 
