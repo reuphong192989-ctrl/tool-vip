@@ -24,7 +24,8 @@ function Test-Studio { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "$
 
 if (-not (Test-Studio)) {
   Write-Host 'Dang bat VIP Studio...'
-  Start-Process cmd -ArgumentList '/k', 'npm start' -WorkingDirectory $Studio
+  # Cua so nay la server: dong no la VIP Studio tat.
+  Start-Process cmd -ArgumentList '/k', 'title VIP Studio server - DUNG DONG && npm start' -WorkingDirectory $Studio
   for ($i = 0; $i -lt 30 -and -not (Test-Studio); $i++) { Start-Sleep -Seconds 1 }
 }
 if (Test-Studio) {
@@ -34,6 +35,19 @@ if (Test-Studio) {
 } else {
   Write-Host 'VIP Studio chua len. Kiem tra cua so npm start.' -ForegroundColor Yellow
 }
+
+# Ho so da mo san: mo them tab Muse se thanh 2 tab cung mot tai khoan cung nhan viec. Cho cac tab cu ket noi lai roi dem.
+$live = 0
+for ($i = 0; $i -lt 15; $i++) {
+  try { $live = @((Invoke-RestMethod -TimeoutSec 3 "$Api/api/bridge/status").muse.clients | Where-Object { $_.connected }).Count } catch { $live = 0 }
+  if ($live -ge $Profiles.Count) { break }
+  Start-Sleep -Seconds 1
+}
+if ($live -ge $Profiles.Count) {
+  Write-Host "Da co $live tab Muse dang ket noi, khong mo them. Muon mo lai tu dau: dong cac cua so Muse roi chay lai." -ForegroundColor Yellow
+  exit 0
+}
+if ($live -gt 0) { Write-Host "Luu y: da co $live tab Muse dang ket noi; neu ho so nao da mo san se thanh 2 tab." -ForegroundColor Yellow }
 
 foreach ($p in $Profiles) {
   Write-Host "Mo ho so $p"

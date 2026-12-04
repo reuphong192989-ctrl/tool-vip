@@ -24,6 +24,8 @@ Lần thử sau khi nạp lại (5 video, prompt mới): 2 xong (đúng prompt, 
 
 Lần thử 04/12 chiều (server bật lại, 5 video): 5/5 đúng prompt (10 giây, 1280x720, có tiếng). Đã kiểm chứng trên trang thật: thẻ `owxma8lt` (Muse4) báo lỗi khu vực, job tự chuyển sang thẻ `yroei0io` và xong. Mã thẻ đổi khi mở thẻ mới. Điểm cần xem: ở 4 thẻ, từ "Đã nhập prompt" đến "Đã bấm tạo" mất khoảng 2 phút 15 giây (thẻ được nhận việc tiếp theo chỉ mất 0 giây); nguyên nhân: Chrome hãm bộ đếm giờ của thẻ chạy nền, trong khi tiện ích chờ nút gửi bật lên (20 lần x 0,5 giây) rồi mới bấm Enter. Đã sửa: thẻ chạy nền chờ qua service worker (`sleep` trong `background.js`); nhật ký ghi gửi bằng "nút gửi" hay "Enter". Chạy thật 5 video: 5/5 đúng prompt, nhập đến gửi còn 0–12 giây; ở 3/4 thẻ nền nút gửi không bật nên gửi bằng Enter sau khoảng 10 giây. Muse4 (`owxma8lt`) không nhận video nào vì server còn nhớ lỗi khu vực.
 
+`mo-muse.bat`: lỗi "không bật được server" không tái hiện được (tắt server rồi chạy: server lên sau 6 giây). Đã sửa lỗi khác: nếu server đã thấy đủ tab Muse đang kết nối (chờ tối đa 15 giây), script không mở thêm tab, tránh 2 tab cùng một tài khoản cùng nhận việc. Cửa sổ server có tiêu đề "VIP Studio server - DUNG DONG". Đã chạy thật cả lúc server đang chạy và lúc server tắt: không mở tab trùng. Server khởi động lại thì quên tài khoản bị chặn video (lưu trong bộ nhớ), Muse4 sẽ thử lại một video rồi mới bị bỏ qua.
+
 Chưa kiểm chứng: tính năng tài khoản của bản desktop trên trang thật; sau khi khởi động lại máy; lô vài chục prompt; prompt trùng nhau; hết lượt giữa chừng; `refs` và khung cuối qua Muse; Flow/Meta sau khi sửa `content.js`; Gemini/OpenAI/xAI với key thật. Giọng đọc và viết prompt qua Muse: chưa làm.
 
 ## Bối cảnh
