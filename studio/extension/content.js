@@ -154,6 +154,19 @@
     });
   }
 
+  /**
+   * A background tab never loads lazy pictures (the page cannot see them scrolled into view), so a new picture in the
+   * chat could stay unloaded for minutes. Ask the browser to load the ones that came after our message now.
+   */
+  function loadLazy(anchor) {
+    for (const el of document.querySelectorAll('img')) {
+      if (ours(el) || (el.complete && el.naturalWidth)) continue;
+      if (!(anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      if (el.loading === 'lazy') el.loading = 'eager';
+      if (!el.getAttribute('src') && el.dataset.src) el.src = el.dataset.src;
+    }
+  }
+
   // ---------------- watching what the page says ----------------
   let said = [];
   const observer = new MutationObserver((muts) => {
@@ -306,6 +319,8 @@
     const needle = flat(task.prompt).slice(0, 60);
     // Our message starts with the wrapper text; side panels that only repeat the prompt (task lists) do not.
     const head = site.wrap ? flat(site.wrap(task.prompt, kind)).slice(0, 40) : '';
+    const FEED = '[class*="chat-feed"], [role="log"]';
+    let anchorInfo = '';
     const anchorEl = () => {
       const hits = [...document.querySelectorAll('div, p, span')].filter((el) => {
         if (ours(el) || el.isContentEditable || el.closest('textarea, [contenteditable="true"]')) return false;
@@ -315,16 +330,25 @@
       const inner = hits.filter((el) => !hits.some((o) => o !== el && el.contains(o)));
       // Muse also keeps a 1x1 px screen-reader copy of a message (span.sr-only); prefer the visible bubble.
       const wide = inner.filter((el) => el.getBoundingClientRect().width >= 50);
-      return (wide.length ? wide : inner).slice(-1)[0] || null;
+      const pool = wide.length ? wide : inner;
+      // Copies of the prompt outside the chat (thread title, task list) must not win over the message in the chat.
+      const inFeed = pool.filter((el) => el.closest(FEED));
+      const pickEl = (inFeed.length ? inFeed : pool).slice(-1)[0] || null;
+      if (pickEl) {
+        const r = pickEl.getBoundingClientRect();
+        anchorInfo = `${hits.length} chỗ khớp, ${inFeed.length} trong khung chat; mốc ${pickEl.tagName.toLowerCase()}.${String(pickEl.className).split(' ')[0].slice(0, 30)} ${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}${pickEl.closest(FEED) ? '' : ' ngoài khung chat'}`;
+      }
+      return pickEl;
     };
     const freshOf = () => {
       if (site.appends) {
         const anchor = anchorEl();
         if (!anchor) return [];
+        if (kind === 'image') loadLazy(anchor);
         // The assistant's pictures sit in the chat column, under our message; the Muse avatar in the side panel is
         // redrawn while a job runs and must not be mistaken for a result, so skip pictures to the right of the message.
         const ar = anchor.getBoundingClientRect();
-        const feed = anchor.closest('[class*="chat-feed"], [role="log"]');
+        const feed = anchor.closest(FEED);
         const fr = feed && feed.getBoundingClientRect();
         const column = ar.width >= 50 ? ar.right + 40 : fr && fr.width > 300 ? fr.right + 10 : Infinity;
         const inColumn = (el) => {
@@ -351,7 +375,17 @@
       const all = [...document.querySelectorAll(kind === 'video' ? 'video' : 'img')].filter((el) => !ours(el));
       const ok = results(kind);
       const after = anchor ? ok.filter((el) => anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) : [];
-      return `tin nhắn ${anchor ? 'có' : 'không thấy'}, ${all.length} thẻ ${kind}, ${ok.length} hợp lệ, ${after.length} sau tin nhắn, ${after.filter((el) => beforeEls.has(el)).length} có từ trước, ${document.hidden ? 'thẻ đang ẩn' : 'thẻ đang hiện'}`;
+      // Every picture after our message, valid or not: size on the page, loaded size, lazy, address type.
+      const raw = anchor ? all.filter((el) => anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) : [];
+      const detail = raw
+        .slice(-3)
+        .map((el) => {
+          const r = el.getBoundingClientRect();
+          const src = urlOf(el) || el.getAttribute('src') || '';
+          return `${Math.round(r.width)}x${Math.round(r.height)} ${el.tagName === 'IMG' ? `nạp ${el.complete ? el.naturalWidth : 'chưa'}${el.loading === 'lazy' ? ' lazy' : ''}` : ''} ${src.split(':')[0] || 'không src'}`;
+        })
+        .join('; ');
+      return `tin nhắn ${anchor ? 'có' : 'không thấy'}, ${all.length} thẻ ${kind}, ${ok.length} hợp lệ, ${after.length} sau tin nhắn, ${after.filter((el) => beforeEls.has(el)).length} có từ trước, ${document.hidden ? 'thẻ đang ẩn' : 'thẻ đang hiện'}; sau tin nhắn: ${raw.length ? detail : 'không có thẻ nào'}; ${anchorInfo}`;
     };
     said = [];
     const how = await press(input);
@@ -387,7 +421,7 @@
       if (!unsent) unsentSince = 0;
       else if (!unsentSince) unsentSince = Date.now();
       else if (Date.now() - unsentSince > 20_000) throw new Fail('transient', `${site.name} chưa gửi được tin nhắn ("${unsent}"). Hãy kiểm tra mạng hoặc tải lại trang này.`);
-      if (site.appends && !seen.length && waited > 150_000 && Date.now() - explained > 120_000) {
+      if (site.appends && !seen.length && waited > (kind === 'video' ? 150_000 : 75_000) && Date.now() - explained > 90_000) {
         explained = Date.now();
         await beat(task, `Chưa thấy kết quả: ${why()}`);
       }
