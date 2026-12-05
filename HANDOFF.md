@@ -1,5 +1,9 @@
 # Bàn giao phiên làm việc (02/12/2026, cập nhật 03/12/2026)
 
+## Cảnh báo 05/12/2026: Muse ngắt 2/5 tài khoản
+
+Sau khoảng 140 job Muse (03–05/12), hồ sơ 2 và 4 hiện "Đã ngắt kết nối Muse. Chúng tôi đã ngắt kết nối Muse để bảo vệ thông tin của bạn. Hãy gửi phiếu yêu cầu hỗ trợ để kết nối lại." Lý do không rõ; nhiều khả năng do tự động hoá. Đã dừng chạy thử thật. `content.js` nhận ra màn hình này (`VS_TEXT.locked`), tab đó báo bị chặn và không nhận việc. Người dùng chọn "dùng ít, chậm" với 3 tài khoản còn lại (hồ sơ 1, 3, 5: mở bằng `mo-muse.bat 1,3,5`). Đã thêm giới hạn theo tài khoản cho các nhà cung cấp trình duyệt (`accountGapMs`, `accountDailyMax` trong cài đặt, có ô nhập ở trang Cài đặt): mặc định Muse nghỉ 5 phút/job và tối đa 15 job/24 giờ mỗi tài khoản; đếm theo mã hồ sơ, lưu ở `state/bridge-usage.json`. Test 40/40, build sạch; server đã nạp cài đặt mới (đọc lại qua API), chưa chạy job thật với giới hạn này. Không tìm cách né phát hiện.
+
 ## Cập nhật 03/12/2026 (phần dưới là bản cũ, chỗ nào khác thì theo mục này)
 
 Đã commit trên nhánh `claude/jolly-fermat-8625xx` (máy XUKA0301 chưa có `git config user.name` / `user.email`). Test 37/37 sau khi gộp, typecheck và build sạch.
@@ -27,6 +31,8 @@ Lần thử 04/12 chiều (server bật lại, 5 video): 5/5 đúng prompt (10 g
 `mo-muse.bat`: lỗi "không bật được server" không tái hiện được (tắt server rồi chạy: server lên sau 6 giây). Đã sửa lỗi khác: nếu server đã thấy đủ tab Muse đang kết nối (chờ tối đa 15 giây), script không mở thêm tab, tránh 2 tab cùng một tài khoản cùng nhận việc. Cửa sổ server có tiêu đề "VIP Studio server - DUNG DONG". Đã chạy thật cả lúc server đang chạy và lúc server tắt: không mở tab trùng. Server khởi động lại thì quên tài khoản bị chặn video (lưu trong bộ nhớ), Muse4 sẽ thử lại một video rồi mới bị bỏ qua.
 
 Lô 20 ảnh Muse (04/12, 15:55–16:07, 5 tab): 20/20 đúng prompt ở lần đầu, khoảng 11 phút (trung bình 34 giây/ảnh). Có 2 cặp prompt trùng trong lô: mỗi cặp ra 2 ảnh khác nhau, đúng prompt; nhưng hai prompt trùng rơi vào 2 tab khác nhau, nên trường hợp prompt trùng trong cùng một đoạn chat vẫn chưa thử. Hai lần server tắt trong ngày: máy khởi động lại lúc 14:18, và cửa sổ server bị đóng; không phải lỗi code.
+
+05/12: tiện ích gửi thêm mã hồ sơ Chrome (`account`, lưu trong `chrome.storage.local`, giữ qua mọi lần mở); server ghi nhớ tài khoản bị chặn video theo mã đó và lưu vào `state/bridge-unsupported.json` (giữ 6 giờ). Có test (39/39), chưa chạy thật. Lần chạy 05/12 sáng (mở bằng `mo-muse.bat` khi Chrome đã chạy sẵn): các hồ sơ vẫn chạy mã tiện ích cũ (server không thấy `account`), vì tiện ích dạng thư mục chỉ nạp mã mới khi bấm nạp lại hoặc khởi động lại Chrome. 3/5 video xong; 2 job rơi vào thẻ `w4ukdoly` báo "Không tìm thấy ô nhập prompt" (chưa rõ nguyên nhân); sau khi khởi động lại server chỉ 3 thẻ kết nối lại. `content.js` giờ ghi đường dẫn, tiêu đề và đoạn chữ của trang vào lỗi này; trạng thái server hiện `account` của từng thẻ. Sau khi nạp lại: 4 hồ sơ gửi `account`, thẻ `w4ukdoly` vẫn mã cũ và lại báo không thấy ô nhập. 3/5 video xong; 1 job (theo loại trừ là thẻ `67p36gjr`, có thể là Muse4) gửi được tin nhưng 9 phút không có kết quả, không có câu báo lỗi khu vực, đã huỷ. Muse4 trả lời yêu cầu video theo 3 kiểu khác nhau qua các lần (báo lỗi khu vực, "Không xác nhận là đã gửi", im lặng).
 
 Chưa kiểm chứng: prompt trùng trong cùng một đoạn chat; lô lớn hơn (vài chục video); tính năng tài khoản của bản desktop trên trang thật; sau khi khởi động lại máy; lô vài chục prompt; prompt trùng nhau; hết lượt giữa chừng; `refs` và khung cuối qua Muse; Flow/Meta sau khi sửa `content.js`; Gemini/OpenAI/xAI với key thật. Giọng đọc và viết prompt qua Muse: chưa làm.
 

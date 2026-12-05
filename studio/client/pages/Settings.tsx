@@ -12,6 +12,8 @@ interface ProviderSettingsView {
   perCredential: number;
   startGapMs: number;
   maxAttempts: number;
+  accountGapMs?: number;
+  accountDailyMax?: number;
   extraModels: { id: string; kind: 'image' | 'video' | 'audio' | 'text' }[];
 }
 
@@ -149,6 +151,7 @@ function ProviderCard({ id, label, needsCredential, s, onSaved }: { id: string; 
             perCredential: draft.perCredential,
             startGapMs: draft.startGapMs,
             maxAttempts: draft.maxAttempts,
+            ...(id.endsWith('-web') ? { accountGapMs: draft.accountGapMs ?? 0, accountDailyMax: draft.accountDailyMax ?? 0 } : {}),
             extraModels,
             ...(credMode === 'replace' ? { credentials: lines } : credMode === 'add' ? { addCredentials: lines } : credMode === 'clear' ? { credentials: [] } : {}),
           },
@@ -220,6 +223,21 @@ function ProviderCard({ id, label, needsCredential, s, onSaved }: { id: string; 
         {num('startGapMs', 'Giãn cách (ms)', 0, 100)}
         {num('maxAttempts', 'Số lần thử')}
       </div>
+      {id.endsWith('-web') && (
+        <>
+          <div className="fields">
+            <label className="field">
+              {t('Nghỉ giữa 2 job / tài khoản (phút)')}
+              <input type="number" min={0} step={1} value={Math.round((draft.accountGapMs ?? 0) / 60_000)} onChange={(e) => setDraft({ ...draft, accountGapMs: Math.max(0, Number(e.target.value)) * 60_000 })} />
+            </label>
+            <label className="field">
+              {t('Tối đa job / tài khoản / 24 giờ')}
+              <input type="number" min={0} step={1} value={draft.accountDailyMax ?? 0} onChange={(e) => setDraft({ ...draft, accountDailyMax: Math.max(0, Number(e.target.value)) })} />
+            </label>
+          </div>
+          <p className="hint">{t('Tự động hoá trang web có thể khiến tài khoản bị khoá (Muse đã ngắt 2/5 tài khoản khi thử). Dùng ít, chậm; 0 = không giới hạn.')}</p>
+        </>
+      )}
       {id !== 'local' && id !== 'mock' && (
         <label className="field">
           <span>

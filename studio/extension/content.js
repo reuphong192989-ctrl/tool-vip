@@ -275,6 +275,8 @@
     const kind = task.kind === 'video' ? 'video' : 'image';
     const label = task.prompt.length > 60 ? `${task.prompt.slice(0, 60)}…` : task.prompt;
     status(`Đang làm: ${label}`);
+    const locked = lockedNote();
+    if (locked) throw new Fail('invalid', `${site.name} đã ngắt tài khoản này: "${locked}"`);
     said = [];
     const cap = captchaOnPage();
     if (cap) await waitForUser(task, cap);
@@ -284,7 +286,11 @@
       await sleep(1000);
       input = promptBox();
     }
-    if (!input) throw new Fail('invalid', `Không tìm thấy ô nhập prompt trên ${site.name}. Bấm "Dạy vị trí" trên bảng VIP Studio để chỉ cho tiện ích.`);
+    if (!input) {
+      // Say what the page shows instead (sign-in page, another screen, a dialog), so the cause is in the job log.
+      const seen = (document.body.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      throw new Fail('invalid', `Không tìm thấy ô nhập prompt trên ${site.name} (trang ${location.pathname}, "${document.title}": ${seen}). Mở lại trang chat mới; nếu vẫn lỗi, bấm "Dạy vị trí".`);
+    }
     const files = [...(task.firstFrame ? [task.firstFrame] : []), ...(task.refs || [])];
     if (files.length) {
       status(`Đang tải ${files.length} ảnh lên trang…`);
@@ -402,12 +408,25 @@
     status(`Xong: ${label}`);
   }
 
+  /** The page says the site cut this account off; such a tab must not take jobs. */
+  function lockedNote() {
+    const text = (document.body.innerText || '').slice(0, 3000);
+    if (!TEXT.locked.test(text)) return '';
+    return (text.split(/\n/).find((l) => TEXT.locked.test(l)) || 'Tài khoản bị ngắt').trim().slice(0, 160);
+  }
+
   async function loop() {
     while (running) {
       if (busy) return;
       let task = null;
+      const locked = lockedNote();
       try {
-        const r = await bg('poll', { site: site.id, client: clientId, state: blocked ? 'blocked' : 'idle' });
+        const r = await bg('poll', locked ? { site: site.id, client: clientId, state: 'blocked', message: `${site.name} đã ngắt tài khoản này: "${locked}"` } : { site: site.id, client: clientId, state: blocked ? 'blocked' : 'idle' });
+        if (locked) {
+          status(`${site.name} đã ngắt tài khoản này ("${locked}"). Tab này không nhận việc nữa; hãy liên hệ ${site.name}.`, true);
+          await sleep(15_000);
+          continue;
+        }
         task = r.task;
         if (!task && !/^Xong|^Đã dừng/.test(statusText)) status('Đang chờ việc từ VIP Studio…');
       } catch (e) {

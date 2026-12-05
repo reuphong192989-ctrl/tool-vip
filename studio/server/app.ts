@@ -704,6 +704,8 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
         for (const k of ['concurrency', 'perCredential', 'startGapMs', 'maxAttempts'] as const) {
           if (patch[k] !== undefined) ps[k] = Math.max(k === 'startGapMs' ? 0 : 1, Math.min(k === 'startGapMs' ? 600_000 : 64, Number(patch[k]) || 0));
         }
+        if (patch.accountGapMs !== undefined) ps.accountGapMs = Math.max(0, Math.min(6 * 3600_000, Number(patch.accountGapMs) || 0));
+        if (patch.accountDailyMax !== undefined) ps.accountDailyMax = Math.max(0, Math.min(1000, Math.floor(Number(patch.accountDailyMax) || 0)));
         if (patch.enabled !== undefined) ps.enabled = !!patch.enabled;
         if (Array.isArray(patch.extraModels))
           ps.extraModels = patch.extraModels
@@ -748,7 +750,7 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
     });
   v1.get('/bridge/poll', (req, res) => {
     const state = ['idle', 'working', 'blocked', 'paused'].includes(String(req.query.state)) ? (String(req.query.state) as 'idle') : 'idle';
-    res.json({ task: bridge.poll(siteOf(req.query.site), { id: req.query.client ? String(req.query.client).slice(0, 80) : undefined, label: req.query.label ? String(req.query.label).slice(0, 60) : undefined, version: String(req.query.version ?? ''), state, message: req.query.message ? String(req.query.message).slice(0, 300) : undefined }) });
+    res.json({ task: bridge.poll(siteOf(req.query.site), { id: req.query.client ? String(req.query.client).slice(0, 80) : undefined, label: req.query.label ? String(req.query.label).slice(0, 60) : undefined, account: req.query.account ? String(req.query.account).slice(0, 40) : undefined, version: String(req.query.version ?? ''), state, message: req.query.message ? String(req.query.message).slice(0, 300) : undefined }) });
   });
   v1.post(
     '/bridge/tasks/:id/heartbeat',

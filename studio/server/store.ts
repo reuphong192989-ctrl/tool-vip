@@ -80,7 +80,9 @@ export function loadSettings(providerIds: string[]): Settings {
       // One tab per site, a pause between prompts you can change, one retry.
       ...(id === 'flow-web' || id === 'meta-web' ? { concurrency: 1, perCredential: 1, startGapMs: 5000, maxAttempts: 2 } : {}),
       // Raise concurrency to the number of Chrome profiles (one Muse account each) that have the extension running.
-      ...(id === 'muse-web' ? { concurrency: 1, perCredential: 1, startGapMs: 5000, maxAttempts: 1 } : {}),
+      // Muse cut off 2 of 5 accounts after ~140 automated jobs in two days (12/2026): go slow by default. The numbers
+      // are a cautious guess, not a known safe limit.
+      ...(id === 'muse-web' ? { concurrency: 1, perCredential: 1, startGapMs: 5000, maxAttempts: 1, accountGapMs: 5 * 60_000, accountDailyMax: 15 } : {}),
       ...(id === 'mock' ? { concurrency: 4, perCredential: 4, startGapMs: 0, maxAttempts: 3 } : {}),
       ...s.providers?.[id],
     });

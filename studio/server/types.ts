@@ -240,6 +240,10 @@ export interface ProviderSettings {
   /** Minimum gap between two job starts, ms. */
   startGapMs: number;
   maxAttempts: number;
+  /** Browser providers: minimum pause between two jobs on one account (Chrome profile), ms. 0 = none. */
+  accountGapMs?: number;
+  /** Browser providers: at most this many jobs per account in any 24 hours. 0 = no limit. */
+  accountDailyMax?: number;
   /** Extra model ids the user typed in (new releases), kind:id. */
   extraModels: { id: string; kind: ModelKind }[];
 }

@@ -1381,3 +1381,71 @@ test('Bridge: an account that cannot make video hands the job to another one', a
   assert.equal(b.poll('muse', { id: 'region' }), null);
   await stuck;
 });
+
+test('Bridge: a region refusal follows the Chrome profile to new tabs and survives a restart', async () => {
+  const { Bridge } = await import('./bridge.ts');
+  const ctx = () => ({ signal: new AbortController().signal, log: () => {}, progress: () => {} }) as never;
+  const video = { kind: 'video', model: 'm', prompt: 'x', params: {}, refs: [] } as never;
+  const refusal = 'Muse không làm được yêu cầu này với tài khoản/khu vực này: "..."';
+  const b = new Bridge();
+  let changed = 0;
+  b.onUnsupportedChange = () => changed++;
+  b.poll('muse', { id: 'tab1', account: 'prof4' });
+  b.poll('muse', { id: 'tab2', account: 'prof1' });
+  const p = b.run('muse', video, ctx());
+  const t = b.poll('muse', { id: 'tab1', account: 'prof4' })!;
+  const before = changed;
+  b.fail(t.id, 'invalid', refusal);
+  assert.equal(changed, before + 1, 'the refusal is saved');
+  assert.equal(b.poll('muse', { id: 'tab3', account: 'prof4' }), null, 'a new tab of the same profile is skipped too');
+  assert.equal(b.poll('muse', { id: 'tab2', account: 'prof1' })?.id, t.id);
+  b.complete(t.id, [{ data: Buffer.from('v'), mimeType: 'video/mp4' }]);
+  await p;
+
+  const saved = JSON.parse(JSON.stringify(b.dumpUnsupported()));
+  const b2 = new Bridge();
+  b2.loadUnsupported(saved);
+  b2.poll('muse', { id: 'tabX', account: 'prof1' });
+  const p2 = b2.run('muse', video, ctx());
+  assert.equal(b2.poll('muse', { id: 'tabY', account: 'prof4' }), null, 'remembered after restart');
+  const t2 = b2.poll('muse', { id: 'tabX', account: 'prof1' })!;
+  b2.complete(t2.id, [{ data: Buffer.from('v'), mimeType: 'video/mp4' }]);
+  await p2;
+});
+
+test('Bridge: per-account pace (pause between jobs, jobs per 24 hours)', async () => {
+  const { Bridge } = await import('./bridge.ts');
+  const ctx = () => ({ signal: new AbortController().signal, log: () => {}, progress: () => {} }) as never;
+  const img = { kind: 'image', model: 'm', prompt: 'x', params: {}, refs: [] } as never;
+  const done = (b: InstanceType<typeof Bridge>, id: string) => b.complete(id, [{ data: Buffer.from('i'), mimeType: 'image/png' }]);
+  const b = new Bridge();
+  b.pace = () => ({ gapMs: 60_000, perDay: 0 });
+  const p1 = b.run('muse', img, ctx());
+  const p2 = b.run('muse', img, ctx());
+  const t1 = b.poll('muse', { id: 'a', account: 'A' })!;
+  done(b, t1.id);
+  await p1;
+  assert.equal(b.poll('muse', { id: 'a2', account: 'A' }), null, 'same account rests, even from a new tab');
+  assert.match(b.status().muse.clients.find((c) => c.id === 'muse:a2')!.message ?? '', /Nghỉ giữa các job/);
+  const t2 = b.poll('muse', { id: 'b', account: 'B' })!;
+  assert.ok(t2, 'another account takes it');
+  done(b, t2.id);
+  await p2;
+
+  // daily cap, kept across a restart
+  const c = new Bridge();
+  c.pace = () => ({ gapMs: 0, perDay: 2 });
+  for (let i = 0; i < 2; i++) {
+    const p = c.run('muse', img, ctx());
+    done(c, c.poll('muse', { id: 'a', account: 'A' })!.id);
+    await p;
+  }
+  const d = new Bridge();
+  d.pace = () => ({ gapMs: 0, perDay: 2 });
+  d.loadUsage(JSON.parse(JSON.stringify(c.dumpUsage())));
+  const p3 = d.run('muse', img, ctx());
+  assert.equal(d.poll('muse', { id: 'a', account: 'A' }), null);
+  assert.match(d.status().muse.clients[0].message ?? '', /Đã đủ 2 job/);
+  done(d, d.poll('muse', { id: 'b', account: 'B' })!.id);
+  await p3;
+});

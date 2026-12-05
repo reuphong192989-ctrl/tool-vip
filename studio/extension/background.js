@@ -56,8 +56,10 @@ async function upload(id, items) {
 
 const handlers = {
   poll: async ({ site, state, message, client }) => {
-    const { label } = await chrome.storage.local.get('label');
-    const q = new URLSearchParams({ site, state: state || 'idle', version: VERSION, client: client || 'default', label: label || 'Chrome' });
+    let { label, account } = await chrome.storage.local.get(['label', 'account']);
+    // One id per Chrome profile, kept across restarts: lets the studio remember what this account cannot do.
+    if (!account) await chrome.storage.local.set({ account: (account = crypto.randomUUID().slice(0, 8)) });
+    const q = new URLSearchParams({ site, state: state || 'idle', version: VERSION, client: client || 'default', label: label || 'Chrome', account });
     if (message) q.set('message', message);
     return api(`/bridge/poll?${q}`);
   },

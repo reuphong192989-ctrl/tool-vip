@@ -55,6 +55,8 @@ export interface ClientState {
   site: Site;
   /** Account name shown in the studio ("Chrome" for the extension unless set). */
   label?: string;
+  /** Stable id of the Chrome profile (same for all its tabs and across restarts); tab ids change with new tabs. */
+  account?: string;
   lastSeen: number;
   version?: string;
   state: 'idle' | 'working' | 'blocked' | 'paused';
@@ -68,6 +70,7 @@ const ONLINE_MS = 20_000;
 
 /** How long an account is remembered as unable to make a kind of media; then it is tried once again. */
 const UNSUPPORTED_MS = 6 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
 /** The extension's message when the page says this account / region cannot do it (extension/content.js). */
 const UNSUPPORTED = /không làm được yêu cầu này với tài khoản\/khu vực này/;
 
@@ -77,8 +80,51 @@ export class Bridge {
   private tasks = new Map<string, Task>();
   /** One entry per tab / account window, keyed by the id it sends with each poll. */
   private clients = new Map<string, ClientState>();
-  /** `${client id}|${kind}` → when the page said that account cannot make this kind of media. */
+  /** `${account or tab}|${kind}` → when the page said that account cannot make this kind of media. */
   private unsupported = new Map<string, { at: number; message: string }>();
+  /** Called when that list (or the job counts below) changes, so it can be kept on disk. */
+  onUnsupportedChange?: () => void;
+  /** Start times of the jobs each account took (last 24 hours), for the per-account pace. */
+  private usage = new Map<string, number[]>();
+  /** Per-account pace for a site: pause between jobs and jobs per 24 hours (0 = none). */
+  pace: (site: Site) => { gapMs: number; perDay: number } = () => ({ gapMs: 0, perDay: 0 });
+
+  dumpUsage() {
+    const cut = Date.now() - DAY_MS;
+    return Object.fromEntries([...this.usage].map(([k, v]) => [k, v.filter((t) => t > cut)]).filter(([, v]) => v.length));
+  }
+
+  loadUsage(saved: Record<string, number[]>) {
+    for (const [k, v] of Object.entries(saved ?? {})) if (Array.isArray(v)) this.usage.set(k, v.filter((t) => typeof t === 'number'));
+  }
+
+  /** Why this account must not take a job now, or '' when it may. */
+  private resting(cid: string, site: Site, now: number) {
+    const { gapMs, perDay } = this.pace(site);
+    const list = (this.usage.get(this.who(cid)) ?? []).filter((t) => t > now - DAY_MS);
+    if (perDay > 0 && list.length >= perDay) {
+      const back = Math.ceil((list[list.length - perDay] + DAY_MS - now) / 60_000);
+      return `Đã đủ ${perDay} job trong 24 giờ, nghỉ thêm khoảng ${back} phút`;
+    }
+    const last = list[list.length - 1];
+    if (gapMs > 0 && last && now - last < gapMs) return `Nghỉ giữa các job, còn khoảng ${Math.ceil((gapMs - (now - last)) / 60_000)} phút`;
+    return '';
+  }
+
+  /** Who a refusal belongs to: the Chrome profile when the extension sends one, else the tab. */
+  private who(cid: string) {
+    const c = this.clients.get(cid);
+    return c?.account ? `${c.site}@${c.account}` : cid;
+  }
+
+  dumpUnsupported() {
+    const now = Date.now();
+    return Object.fromEntries([...this.unsupported].filter(([, v]) => now - v.at < UNSUPPORTED_MS));
+  }
+
+  loadUnsupported(saved: Record<string, { at: number; message: string }>) {
+    for (const [k, v] of Object.entries(saved ?? {})) if (v && typeof v.at === 'number' && typeof v.message === 'string') this.unsupported.set(k, v);
+  }
 
   /** Called by the web provider adapters: resolves with the files the extension sends back. */
   run(site: Site, req: GenRequest, ctx: GenContext): Promise<GenOutput[]> {
@@ -111,7 +157,7 @@ export class Bridge {
   }
 
   private cannot(cid: string, kind: Task['kind']) {
-    const u = this.unsupported.get(`${cid}|${kind}`);
+    const u = this.unsupported.get(`${this.who(cid)}|${kind}`);
     return u && Date.now() - u.at < UNSUPPORTED_MS ? u : undefined;
   }
 
@@ -136,11 +182,12 @@ export class Bridge {
   }
 
   /** The extension asks for the next task of its site. */
-  poll(site: Site, client: { id?: string; label?: string; version?: string; state?: ClientState['state']; message?: string }): BridgeTaskView | null {
+  poll(site: Site, client: { id?: string; label?: string; account?: string; version?: string; state?: ClientState['state']; message?: string }): BridgeTaskView | null {
     const now = Date.now();
     const cid = `${site}:${client.id || 'default'}`;
-    this.clients.set(cid, { id: cid, site, label: client.label, lastSeen: now, version: client.version, state: client.state ?? 'idle', message: client.message });
+    this.clients.set(cid, { id: cid, site, label: client.label, account: client.account, lastSeen: now, version: client.version, state: client.state ?? 'idle', message: client.message });
     if (client.state === 'paused' || client.state === 'blocked') return null;
+    const rest = this.resting(cid, site, now);
     // A tab asking for work is not working on anything else: give back what it held (page reloaded mid-job).
     for (const t of this.tasks.values())
       if (t.claimedBy === cid) {
@@ -153,6 +200,10 @@ export class Bridge {
       if (t.site !== site) continue;
       const stale = t.claimedAt && now - (t.lastBeat ?? t.claimedAt) > LEASE_MS;
       if (t.claimedAt && !stale) continue;
+      if (rest) {
+        this.clients.get(cid)!.message = rest;
+        break;
+      }
       const refused = this.cannot(cid, t.kind);
       if (refused) {
         // Leave it for another account; with none around, say why instead of waiting forever.
@@ -163,6 +214,9 @@ export class Bridge {
         continue;
       }
       if (stale) t.ctx.log('Tab trước không còn phản hồi: giao lại việc');
+      const key = this.who(cid);
+      this.usage.set(key, [...(this.usage.get(key) ?? []).filter((x) => x > now - DAY_MS), now]);
+      this.onUnsupportedChange?.();
       t.claimedAt = now;
       t.claimedBy = cid;
       t.lastBeat = now;
@@ -208,7 +262,8 @@ export class Bridge {
   fail(id: string, kind: string, message: string) {
     const t = this.get(id);
     if (t.claimedBy && UNSUPPORTED.test(message)) {
-      this.unsupported.set(`${t.claimedBy}|${t.kind}`, { at: Date.now(), message });
+      this.unsupported.set(`${this.who(t.claimedBy)}|${t.kind}`, { at: Date.now(), message });
+      this.onUnsupportedChange?.();
       if (this.anyCapable(t.site, t.kind)) {
         t.claimedAt = undefined;
         t.claimedBy = undefined;
@@ -246,6 +301,7 @@ export class Bridge {
             return {
               id: c.id,
               label: c.label,
+              account: c.account,
               connected: now - c.lastSeen < ONLINE_MS,
               version: c.version,
               state: task?.state === 'blocked' ? 'blocked' : c.state,
@@ -282,7 +338,7 @@ export interface BridgeSiteStatus {
   message?: string;
   waiting: number;
   working: number;
-  clients: { id: string; label?: string; connected: boolean; version?: string; state: string; message?: string; working: boolean }[];
+  clients: { id: string; label?: string; account?: string; connected: boolean; version?: string; state: string; message?: string; working: boolean }[];
 }
 
 /** Provider id → site, for the queue's concurrency rule. */
