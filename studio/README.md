@@ -2,7 +2,7 @@
 
 Tạo ảnh và video AI hàng loạt trên máy của bạn: hàng đợi song song, nối cảnh, nhân vật nhất quán, công cụ video và Webhook API. Mỗi nhà cung cấp là một adapter cắm vào được.
 
-**Hướng dẫn sử dụng có hình ảnh: [docs/huong-dan](docs/huong-dan/README.md).** Ký số bộ cài: [docs/huong-dan/ky-so.md](docs/huong-dan/ky-so.md).
+**Hướng dẫn sử dụng có hình ảnh: [docs/huong-dan](docs/huong-dan/README.md).** Ký số bộ cài: [docs/huong-dan/ky-so.md](docs/huong-dan/ky-so.md). Dùng Muse qua Chrome: [docs/huong-dan/muse.md](docs/huong-dan/muse.md).
 
 ## Chạy
 

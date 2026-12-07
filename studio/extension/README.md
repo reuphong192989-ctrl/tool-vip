@@ -37,7 +37,9 @@ Tiện ích tự đoán ô nhập prompt, nút tạo và ảnh/video mới. Nế
 - Tiện ích chỉ lưu địa chỉ VIP Studio và API key. Nó không đọc cookie, không gửi thông tin đăng nhập của trang về VIP Studio, chỉ gửi tệp kết quả.
 - Phải để tab đó mở (có thể để ở cửa sổ riêng). Đóng tab giữa chừng: sau 3 phút job tự được giao lại.
 
-## Muse (thử nghiệm)
+## Muse
+
+Hướng dẫn dùng hằng ngày: [docs/huong-dan/muse.md](../docs/huong-dan/muse.md).
 
 [muse.ai](https://muse.ai) là agent trò chuyện của Meta, **không có API**. Nhà cung cấp `muse-web` (model `muse-image`, `muse-video`) nhắn vào khung chat của tab Muse bạn đã đăng nhập: "hãy tạo một ảnh/video theo mô tả… gửi file trực tiếp trong cuộc trò chuyện này, không hỏi lại", rồi lấy ảnh/video mới nó gửi về hàng đợi.
 
@@ -48,4 +50,4 @@ Tiện ích tự đoán ô nhập prompt, nút tạo và ảnh/video mới. Nế
 - Có tài khoản Muse không tạo được video (Muse trả lời "không khả dụng ở quốc gia/khu vực"). Server ghi nhớ tài khoản đó theo hồ sơ Chrome (6 giờ, lưu cả khi khởi động lại) và chuyển job video sang tài khoản khác. Muse không phải lúc nào cũng trả lời bằng câu đó (có lần im lặng hoặc "Không xác nhận là đã gửi"), nên khi chạy video vẫn nên chỉ mở hồ sơ làm được (`scripts\mo-muse.bat 1,2,3,5`).
 - Nhiều tài khoản: mỗi tài khoản một **hồ sơ Chrome** riêng, cài tiện ích và bấm Chạy ở từng hồ sơ; rồi nâng *Số luồng* của Muse trong Cài đặt lên bằng số hồ sơ đang chạy. Việc được chia cho hồ sơ nào rảnh trước.
 - Tự động hoá giao diện có thể trái điều khoản của Meta, nhất là khi xoay nhiều tài khoản; rủi ro khoá tài khoản là của bạn.
-- Chưa kiểm với trang Muse thật: nếu tiện ích đoán sai ô nhập hoặc nút gửi, dùng **Dạy vị trí**. Muse có thể trả file ở máy chủ ảnh khác, khi đó cần bổ sung địa chỉ đó vào `host_permissions` trong `manifest.json`.
+- Đã chạy thật với ảnh và video (03–05/12/2026). Nếu Muse đổi giao diện và tiện ích đoán sai ô nhập hoặc nút gửi, dùng **Dạy vị trí**. Ảnh lưu ở cỡ Muse hiện trong chat (498x332).

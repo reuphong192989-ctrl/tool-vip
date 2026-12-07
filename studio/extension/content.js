@@ -264,8 +264,31 @@
     return 'Enter';
   }
 
-  async function collect(el, kind) {
-    const url = urlOf(el);
+  /**
+   * The picture shown in a chat is often a small preview; the same picture at full size may sit in a srcset, behind a
+   * link, or in another (sometimes tiny or hidden) img after our message. Return the largest copy with the same shape.
+   */
+  function largest(el, others) {
+    const w0 = el.naturalWidth || 0;
+    const ratio = w0 && el.naturalHeight ? w0 / el.naturalHeight : 0;
+    let best = { url: urlOf(el), w: w0, how: 'ảnh hiện trên trang' };
+    const srcset = (el.getAttribute('srcset') || '')
+      .split(',')
+      .map((s) => s.trim().split(/\s+/))
+      .filter(([u, d]) => u && /^\d+w$/.test(d || ''))
+      .map(([u, d]) => ({ url: new URL(u, location.href).href, w: parseInt(d, 10), how: 'srcset' }));
+    for (const c of srcset) if (c.w > best.w) best = c;
+    for (const o of others) {
+      if (o === el || !o.complete || !o.naturalWidth || !o.naturalHeight || !urlOf(o)) continue;
+      if (ratio && Math.abs(o.naturalWidth / o.naturalHeight - ratio) > ratio * 0.03) continue;
+      if (o.naturalWidth > best.w) best = { url: urlOf(o), w: o.naturalWidth, how: 'bản lớn trong thẻ khác' };
+    }
+    const link = el.closest('a[href]')?.href || '';
+    const linkNote = link && /\.(png|jpe?g|webp)(\?|$)|^blob:/i.test(link) && link !== best.url ? `; có link ${link.split(':')[0]}` : '';
+    return { url: best.url, note: `${best.w || '?'} px, ${best.how}${linkNote}` };
+  }
+
+  async function collect(el, kind, url = urlOf(el)) {
     const mimeType = kind === 'video' ? 'video/mp4' : 'image/png';
     try {
       const r = await fetch(url);
@@ -437,7 +460,20 @@
     const els = freshOf().filter((el) => seen.includes(urlOf(el)));
     const unique = [...new Map(els.map((el) => [urlOf(el), el])).values()];
     const items = [];
-    for (const el of unique) items.push(await collect(el, kind));
+    if (kind === 'image' && site.appends) {
+      // Every loaded picture after our message that is new, wherever and however small it is drawn.
+      const anchor = anchorEl();
+      const others = anchor
+        ? [...document.querySelectorAll('img')].filter((o) => !ours(o) && !beforeEls.has(o) && anchor.compareDocumentPosition(o) & Node.DOCUMENT_POSITION_FOLLOWING)
+        : [];
+      const notes = [];
+      for (const el of unique) {
+        const big = largest(el, others);
+        notes.push(big.note);
+        items.push(await collect(el, kind, big.url));
+      }
+      await beat(task, `Kích thước ảnh: ${notes.join('; ')}`);
+    } else for (const el of unique) items.push(await collect(el, kind));
     await bg('result', { id: task.id, items });
     status(`Xong: ${label}`);
   }
