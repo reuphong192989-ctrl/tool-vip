@@ -88,7 +88,7 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
 ## Nhà cung cấp
 
 Có sẵn:
-- **Gemini API**: Nano Banana / Pro, Imagen 4, Veo 3 / 3.1.
+- **Gemini API**: Nano Banana / Pro, Gemini 3.1 Flash Image, Veo 3 / 3.1, viết prompt (Gemini Flash/Pro mới nhất), giọng đọc TTS. Imagen 4 chỉ chạy qua Vertex AI, không chạy với key AI Studio (thêm id `imagen-…` trong Cài đặt nếu cần).
 - **OpenAI Images API**: GPT Image.
 - **xAI**: Grok image.
 - **Thử nghiệm** (offline, không tốn phí).

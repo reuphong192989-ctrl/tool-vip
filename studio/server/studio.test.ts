@@ -414,7 +414,7 @@ test('HTTP v1: health without key, model capabilities, error codes, move', async
     const gem = provs.find((p) => p.id === 'gemini')!;
     assert.equal(gem.available, false);
     assert.equal(gem.reason, 'no_credentials');
-    assert.equal(gem.models.find((m) => m.id.startsWith('imagen-4.0-generate'))!.maxRefs, 0);
+    assert.equal(gem.models.find((m) => m.id === 'gemini-2.5-flash-image')!.maxRefs, 3);
     assert.ok(!JSON.stringify(provs).includes(settings.apiKey));
 
     r = await fetch(`${base}/jobs/nope`, { headers: key });

@@ -132,7 +132,9 @@ function ProviderCard({ id, label, needsCredential, s, onSaved }: { id: string; 
   useEffect(() => setDraft(s), [s]);
   const live = queue.state.credentials[id] ?? [];
 
-  const save = async (credMode?: 'replace' | 'add' | 'clear') => {
+  const save = async (mode?: 'replace' | 'add' | 'clear') => {
+    // Keys pasted in the box are added by the main Save button too; skipping them silently lost the key.
+    const credMode = mode ?? (creds.trim() ? 'add' : undefined);
     const lines = creds.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const extraModels = extra
       .split(/\r?\n/)
