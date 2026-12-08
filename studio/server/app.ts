@@ -256,6 +256,14 @@ export function createApp({ providers, settings, queue, characters, distDir }: A
       ...frameSet,
     ]);
     if (body.callbackUrl && !/^https?:\/\//i.test(body.callbackUrl)) throw new HttpError(400, 'callbackUrl phải là http(s)');
+    // Image → video and chained scenes hand a picture to the video model as its first frame; a model that cannot take
+    // one would quietly ignore it, so refuse before anything is queued (and charged).
+    const framed = body.mode === 'imageToVideo' || body.mode === 'chain' || Object.keys(body.firstFrames ?? {}).length > 0 || !!body.frameSet;
+    if (framed && body.video) {
+      const vp = providers.get(String(body.video.provider ?? ''));
+      const vm = vp ? modelsFor(vp, settings).find((m) => m.id === body.video!.model) : undefined;
+      if (vm && vm.kind === 'video' && !vm.supportsFirstFrame) throw new HttpError(400, `${vm.label} không nhận ảnh khung đầu, nên không dùng được cho Ảnh → Video / Nối cảnh. Chọn model video khác.`);
+    }
     let composed;
     try {
       composed = composeBatch(body, characters);

@@ -31,8 +31,8 @@ export const geminiProvider: ProviderAdapter = {
     { id: 'gemini-2.5-flash-image', label: 'Nano Banana', kind: 'image', aspectRatios: IMG_ASPECTS, maxRefs: 3 },
     { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image', kind: 'image', aspectRatios: IMG_ASPECTS, maxRefs: 3 },
     // Video for AI Studio keys (12/2026): Gemini Omni through the Interactions API; about 40 s for a 10 s 1280x720 clip with sound.
-    { id: 'gemini-omni-1.2-flash', label: 'Gemini Omni 1.2 Flash · video', kind: 'video', maxRefs: 0 },
-    { id: 'gemini-omni-flash-preview', label: 'Gemini Omni Flash Preview · video', kind: 'video', maxRefs: 0 },
+    { id: 'gemini-omni-1.2-flash', label: 'Gemini Omni 1.2 Flash · video', kind: 'video', supportsFirstFrame: true, maxRefs: 0 },
+    { id: 'gemini-omni-flash-preview', label: 'Gemini Omni Flash Preview · video', kind: 'video', supportsFirstFrame: true, maxRefs: 0 },
     // Veo and Imagen ids answer 404 "Model is not found" for AI Studio keys (checked 08/12/2026), and the SDK refuses
     // generateVideos/generateImages there; they stay usable from Settings (extra models) for keys that still have them.
     // Google retires text models for new keys (gemini-2.5-flash answered 404 in 12/2026); the -latest aliases follow the current one.
@@ -193,7 +193,14 @@ async function genOmni(ai: GoogleGenAI, req: GenRequest, ctx: GenContext): Promi
   const text = req.params.aspectRatio ? `${req.prompt}
 
 Aspect ratio: ${req.params.aspectRatio}.` : req.prompt;
-  let it = await api.create({ model: req.model, input: text, response_modalities: ['video'], background: true });
+  // A first frame goes in as an image next to the text, with a line asking the clip to start from it.
+  const input = req.firstFrame
+    ? [
+        { type: 'image', data: req.firstFrame.data.toString('base64'), mime_type: req.firstFrame.mimeType },
+        { type: 'text', text: `Animate this image as the first frame of the video. ${text}` },
+      ]
+    : text;
+  let it = await api.create({ model: req.model, input, response_modalities: ['video'], background: true });
   ctx.log(`Omni interaction ${it.id} đã gửi`);
   const started = Date.now();
   const expected = 60_000;
