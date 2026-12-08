@@ -88,7 +88,7 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
 ## Nhà cung cấp
 
 Có sẵn:
-- **Gemini API**: Nano Banana / Pro, Gemini 3.1 Flash Image, viết prompt (Gemini Flash/Pro mới nhất), giọng đọc TTS. Từ 12/2026 key AI Studio không còn Veo và Imagen (Google trả "Model is not found"); key nào còn thì thêm id `veo-…`/`imagen-…` ở Cài đặt › gemini › model thêm. Video qua API hiện chưa có nhà cung cấp nào chạy được; dùng Flow/Meta/Muse qua Chrome.
+- **Gemini API**: Nano Banana / Pro, Gemini 3.1 Flash Image, viết prompt (Gemini Flash/Pro mới nhất), giọng đọc TTS. Từ 12/2026 key AI Studio không còn Veo và Imagen (Google trả "Model is not found"); key nào còn thì thêm id `veo-…`/`imagen-…` ở Cài đặt › gemini › model thêm. Video qua API: Gemini Omni (`gemini-omni-1.2-flash`, gọi qua Interactions API), clip 10 giây 1280x720 có tiếng, khoảng 40 giây/clip; chưa hỗ trợ khung đầu/cuối hay ảnh tham chiếu.
 - **OpenAI Images API**: GPT Image.
 - **xAI**: Grok image.
 - **Thử nghiệm** (offline, không tốn phí).

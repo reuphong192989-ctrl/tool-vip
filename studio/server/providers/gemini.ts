@@ -24,12 +24,15 @@ const client = (apiKey: string) => new GoogleGenAI({ apiKey, apiVersion: 'v1beta
 
 export const geminiProvider: ProviderAdapter = {
   id: 'gemini',
-  label: 'Google Gemini API (Nano Banana · viết prompt · TTS)',
+  label: 'Google Gemini API (Nano Banana · Omni video · TTS)',
   needsCredential: true,
   models: [
     { id: 'gemini-3-pro-image-preview', label: 'Nano Banana Pro', kind: 'image', aspectRatios: IMG_ASPECTS, maxRefs: 14, imageSizes: ['1K', '2K', '4K'] },
     { id: 'gemini-2.5-flash-image', label: 'Nano Banana', kind: 'image', aspectRatios: IMG_ASPECTS, maxRefs: 3 },
     { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image', kind: 'image', aspectRatios: IMG_ASPECTS, maxRefs: 3 },
+    // Video for AI Studio keys (12/2026): Gemini Omni through the Interactions API; about 40 s for a 10 s 1280x720 clip with sound.
+    { id: 'gemini-omni-1.2-flash', label: 'Gemini Omni 1.2 Flash · video', kind: 'video', maxRefs: 0 },
+    { id: 'gemini-omni-flash-preview', label: 'Gemini Omni Flash Preview · video', kind: 'video', maxRefs: 0 },
     // Veo and Imagen ids answer 404 "Model is not found" for AI Studio keys (checked 08/12/2026), and the SDK refuses
     // generateVideos/generateImages there; they stay usable from Settings (extra models) for keys that still have them.
     // Google retires text models for new keys (gemini-2.5-flash answered 404 in 12/2026); the -latest aliases follow the current one.
@@ -46,6 +49,7 @@ export const geminiProvider: ProviderAdapter = {
     const ai = client(ctx.credential);
     try {
       if (req.kind === 'audio') return await genSpeech(ai, req, ctx);
+      if (req.model.startsWith('gemini-omni')) return await genOmni(ai, req, ctx);
       if (req.model.startsWith('veo')) return await genVideo(ai, req, ctx);
       if (req.model.startsWith('imagen')) return await genImagen(ai, req, ctx);
       return await genNanoBanana(ai, req, ctx);
@@ -176,6 +180,44 @@ async function genImagen(ai: GoogleGenAI, req: GenRequest, ctx: GenContext): Pro
     throw new ProviderError(reason ? 'policy' : 'transient', reason ?? 'Imagen không trả về ảnh');
   }
   return imgs.map((g) => ({ data: Buffer.from(g.image!.imageBytes!, 'base64'), mimeType: g.image!.mimeType ?? 'image/png' }));
+}
+
+/**
+ * Gemini Omni answers only through the Interactions API ("This model only supports Interactions API" from generateContent).
+ * Run it in the background and poll; the clip comes back inline in a model_output step.
+ */
+async function genOmni(ai: GoogleGenAI, req: GenRequest, ctx: GenContext): Promise<GenOutput[]> {
+  type Part = { type?: string; data?: string; uri?: string; mime_type?: string; text?: string };
+  type Interaction = { id: string; status: string; steps?: { type?: string; content?: Part[] }[]; error?: unknown };
+  const api = (ai as unknown as { interactions: { create(p: object): Promise<Interaction>; get(id: string): Promise<Interaction>; cancel(id: string): Promise<unknown> } }).interactions;
+  const text = req.params.aspectRatio ? `${req.prompt}
+
+Aspect ratio: ${req.params.aspectRatio}.` : req.prompt;
+  let it = await api.create({ model: req.model, input: text, response_modalities: ['video'], background: true });
+  ctx.log(`Omni interaction ${it.id} đã gửi`);
+  const started = Date.now();
+  const expected = 60_000;
+  const onAbort = () => void api.cancel(it.id).catch(() => {});
+  ctx.signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    while (!['completed', 'failed', 'cancelled', 'incomplete'].includes(it.status)) {
+      await sleep(8000, ctx.signal);
+      it = await api.get(it.id);
+      ctx.progress(Math.min(0.95, (Date.now() - started) / expected));
+      if (Date.now() - started > 20 * 60_000) throw new ProviderError('transient', 'Omni quá 20 phút chưa xong');
+    }
+  } finally {
+    ctx.signal.removeEventListener('abort', onAbort);
+  }
+  if (it.status !== 'completed') throw classifyError({ message: `Omni ${it.status}: ${JSON.stringify(it.error ?? '').slice(0, 400)}` });
+  const parts = (it.steps ?? []).filter((s) => s.type === 'model_output').flatMap((s) => s.content ?? []);
+  const vids = parts.filter((p) => p.type === 'video' && p.data);
+  if (!vids.length) {
+    const said = parts.map((p) => p.text).filter(Boolean).join(' ').slice(0, 300);
+    throw new ProviderError(said ? 'policy' : 'transient', said ? `Omni không trả video: ${said}` : 'Omni không trả về video');
+  }
+  ctx.progress(1);
+  return vids.map((v) => ({ data: Buffer.from(v.data!, 'base64'), mimeType: v.mime_type ?? 'video/mp4' }));
 }
 
 async function genVideo(ai: GoogleGenAI, req: GenRequest, ctx: GenContext): Promise<GenOutput[]> {
