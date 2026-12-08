@@ -276,7 +276,7 @@ export function SettingsPage() {
   -H "X-API-Key: ${show ? s.apiKey : '<API_KEY>'}" -H "Content-Type: application/json" \\
   -d '{"prompts":["@Luna trên sân thượng lúc hoàng hôn [8s]","@Luna quay lại nhìn máy quay"],
        "mode":"chain","concat":true,
-       "video":{"provider":"gemini","model":"veo-3.1-fast-generate-preview","params":{"aspectRatio":"16:9"}},
+       "video":{"provider":"flow-web","model":"flow-video"},
        "callbackUrl":"https://n8n.example.com/webhook/studio"}'`;
 
   return (

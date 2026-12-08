@@ -88,7 +88,7 @@ Khi phát triển: `npm run dev` (server tự nạp lại, giao diện ở http:
 ## Nhà cung cấp
 
 Có sẵn:
-- **Gemini API**: Nano Banana / Pro, Gemini 3.1 Flash Image, Veo 3 / 3.1, viết prompt (Gemini Flash/Pro mới nhất), giọng đọc TTS. Imagen 4 chỉ chạy qua Vertex AI, không chạy với key AI Studio (thêm id `imagen-…` trong Cài đặt nếu cần).
+- **Gemini API**: Nano Banana / Pro, Gemini 3.1 Flash Image, viết prompt (Gemini Flash/Pro mới nhất), giọng đọc TTS. Từ 12/2026 key AI Studio không còn Veo và Imagen (Google trả "Model is not found"); key nào còn thì thêm id `veo-…`/`imagen-…` ở Cài đặt › gemini › model thêm. Video qua API hiện chưa có nhà cung cấp nào chạy được; dùng Flow/Meta/Muse qua Chrome.
 - **OpenAI Images API**: GPT Image.
 - **xAI**: Grok image.
 - **Thử nghiệm** (offline, không tốn phí).
@@ -130,7 +130,7 @@ Mọi request gửi header `X-API-Key: <key>` (hoặc `Authorization: Bearer <ke
   "prompts": ["@Luna bước ra khỏi tàu [8s]", "@Luna nhìn lên bầu trời"],
   "mode": "chain",
   "concat": true,
-  "video": { "provider": "gemini", "model": "veo-3.1-fast-generate-preview", "params": { "aspectRatio": "16:9", "resolution": "720p" } },
+  "video": { "provider": "flow-web", "model": "flow-video" },
   "refs": ["uploads/ab12cd34.png"],
   "rowRefs": { "1": ["uploads/ef56.png"] },
   "callbackUrl": "https://n8n.example.com/webhook/studio"

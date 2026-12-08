@@ -24,15 +24,14 @@ const client = (apiKey: string) => new GoogleGenAI({ apiKey, apiVersion: 'v1beta
 
 export const geminiProvider: ProviderAdapter = {
   id: 'gemini',
-  label: 'Google Gemini API (Nano Banana · Veo · TTS)',
+  label: 'Google Gemini API (Nano Banana · viết prompt · TTS)',
   needsCredential: true,
   models: [
     { id: 'gemini-3-pro-image-preview', label: 'Nano Banana Pro', kind: 'image', aspectRatios: IMG_ASPECTS, maxRefs: 14, imageSizes: ['1K', '2K', '4K'] },
     { id: 'gemini-2.5-flash-image', label: 'Nano Banana', kind: 'image', aspectRatios: IMG_ASPECTS, maxRefs: 3 },
     { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image', kind: 'image', aspectRatios: IMG_ASPECTS, maxRefs: 3 },
-    // Imagen answers "only supported by … Vertex AI" for AI Studio keys (12/2026); add an imagen id in Settings to use it anyway.
-    veo('veo-3.1-generate-preview', 'Veo 3.1'),
-    veo('veo-3.1-fast-generate-preview', 'Veo 3.1 Fast'),
+    // Veo and Imagen ids answer 404 "Model is not found" for AI Studio keys (checked 08/12/2026), and the SDK refuses
+    // generateVideos/generateImages there; they stay usable from Settings (extra models) for keys that still have them.
     // Google retires text models for new keys (gemini-2.5-flash answered 404 in 12/2026); the -latest aliases follow the current one.
     { id: 'gemini-flash-latest', label: 'Gemini Flash (mới nhất)', kind: 'text', maxRefs: 10 },
     { id: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite (mới nhất)', kind: 'text', maxRefs: 10 },
@@ -41,7 +40,6 @@ export const geminiProvider: ProviderAdapter = {
     { id: 'gemini-3.8-flash-lite-tts', label: 'Gemini 3.8 Flash Lite TTS', kind: 'audio', voices: GEMINI_VOICES, supportsStyle: true, maxChars: 4000 },
     { id: 'gemini-2.5-flash-preview-tts', label: 'Gemini 2.5 Flash TTS', kind: 'audio', voices: GEMINI_VOICES, supportsStyle: true, maxChars: 4000 },
     { id: 'gemini-2.5-pro-preview-tts', label: 'Gemini 2.5 Pro TTS', kind: 'audio', voices: GEMINI_VOICES, supportsStyle: true, maxChars: 4000 },
-    { id: 'veo-3.0-generate-001', label: 'Veo 3', kind: 'video', aspectRatios: ['16:9', '9:16'], durations: [8], resolutions: ['720p', '1080p'], supportsFirstFrame: true, maxRefs: 0 },
   ],
 
   async generate(req, ctx) {

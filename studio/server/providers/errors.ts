@@ -16,7 +16,8 @@ export function kindFor(status: number | undefined, msg: string): ProviderErrorK
   if (status === 429 || /RESOURCE_EXHAUSTED|rate.?limit|quota/i.test(msg)) return 'rate_limit';
   if (status === 401 || status === 403 || /API key not valid|PERMISSION_DENIED|unauthori[sz]ed|invalid api key/i.test(msg)) return 'auth';
   if (POLICY.test(msg)) return 'policy';
-  if (status === 400 || status === 404 || status === 422 || /INVALID_ARGUMENT/.test(msg)) return 'invalid';
+  // The SDK refuses some methods for AI Studio keys before sending anything ("only supported by … Vertex AI"); retrying cannot help.
+  if (status === 400 || status === 404 || status === 422 || /INVALID_ARGUMENT|only supported by|not found for api version|Model is not found/i.test(msg)) return 'invalid';
   return 'transient';
 }
 
